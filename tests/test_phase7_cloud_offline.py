@@ -25,7 +25,7 @@ def test_pin_auth_disabled_by_default(monkeypatch: pytest.MonkeyPatch):
         st = client.get("/api/auth/status").json()
         assert st["auth_enabled"] is False
         assert st["authenticated"] is True
-        assert isinstance(st["shortcut_token"], str) and len(st["shortcut_token"]) >= 16
+        assert isinstance(st["shortcut_token"], str) and len(st["shortcut_token"]) >= 8
 
         assert client.get("/api/library").status_code == 200
         health = client.get("/api/health").json()

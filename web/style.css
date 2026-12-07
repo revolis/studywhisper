@@ -2065,3 +2065,109 @@ button, input, select, textarea {
     text-align: center;
   }
 }
+
+/* ── Streamlined Settings Sections, Mood Presets & Collapsible Fine-Tune ── */
+
+.mood-presets-wrap {
+  margin-bottom: 14px;
+}
+
+.settings-section {
+  padding-top: 12px;
+  margin-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.settings-section-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-dim);
+  margin-bottom: 8px;
+}
+
+.mood-presets-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.mood-btn {
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text-muted);
+  border-radius: 10px;
+  padding: 9px 8px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.16s ease;
+  text-align: center;
+}
+
+.mood-btn:hover {
+  border-color: rgba(245, 185, 113, 0.45);
+  color: var(--text);
+}
+
+.mood-btn.active {
+  background: var(--amber-soft);
+  border-color: rgba(245, 185, 113, 0.55);
+  color: var(--amber);
+}
+
+.settings-advanced {
+  margin-top: 14px;
+  padding: 12px 14px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+.settings-advanced-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--text);
+  list-style: none;
+  user-select: none;
+}
+
+.settings-advanced-summary::-webkit-details-marker {
+  display: none;
+}
+
+.settings-advanced-hint {
+  font-size: 0.72rem;
+  color: var(--text-dim);
+  font-weight: 500;
+}
+
+.settings-advanced[open] .settings-advanced-hint {
+  display: none;
+}
+
+.live-repeat-select {
+  width: auto;
+  min-width: 126px;
+  padding: 5px 10px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  border-radius: var(--radius-sm);
+  background: var(--bg-soft);
+}
+
+@media (max-width: 820px) {
+  .mood-presets-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .live-repeat-select {
+    font-size: 14px;
+    padding: 6px 10px;
+  }
+}

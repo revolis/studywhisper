@@ -7,6 +7,7 @@ import shutil
 import struct
 import subprocess
 import tempfile
+import uuid
 import wave
 from pathlib import Path
 from typing import Optional
@@ -109,27 +110,33 @@ def get_chime_mp3(name: ChimeName, bitrate: str = "96k") -> Path:
     if mp3_path.exists() and mp3_path.stat().st_size > 200:
         return mp3_path
 
-    wav_path = CHIMES_DIR / f"chime_{name}{suffix}.wav"
+    uid = uuid.uuid4().hex[:8]
+    wav_path = CHIMES_DIR / f"chime_{name}{suffix}.{uid}.wav"
+    tmp_mp3 = CHIMES_DIR / f"chime_{name}{suffix}.{uid}.tmp.mp3"
     _synthesize_chime_wav(name, wav_path)
-    _run_ffmpeg(
-        [
-            "-i",
-            str(wav_path),
-            "-ar",
-            str(SAMPLE_RATE),
-            "-ac",
-            "1",
-            "-c:a",
-            "libmp3lame",
-            "-b:a",
-            bitrate,
-            str(mp3_path),
-        ]
-    )
     try:
-        wav_path.unlink(missing_ok=True)
-    except OSError:
-        pass
+        _run_ffmpeg(
+            [
+                "-i",
+                str(wav_path),
+                "-ar",
+                str(SAMPLE_RATE),
+                "-ac",
+                "1",
+                "-c:a",
+                "libmp3lame",
+                "-b:a",
+                bitrate,
+                str(tmp_mp3),
+            ]
+        )
+        tmp_mp3.replace(mp3_path)
+    finally:
+        try:
+            wav_path.unlink(missing_ok=True)
+            tmp_mp3.unlink(missing_ok=True)
+        except OSError:
+            pass
     return mp3_path
 
 
@@ -179,25 +186,31 @@ def master_audio_to_mp3(
     """Process a raw TTS file through the gentle ear-care filter chain into clean MP3."""
     af = build_gentle_filter_chain(gentle_eq=gentle_eq, volume_db=volume_db)
     output_mp3.parent.mkdir(parents=True, exist_ok=True)
-    tmp_out = output_mp3.with_suffix(".tmp.mp3")
-    _run_ffmpeg(
-        [
-            "-i",
-            str(input_path),
-            "-af",
-            af,
-            "-ar",
-            str(SAMPLE_RATE),
-            "-ac",
-            "1",
-            "-c:a",
-            "libmp3lame",
-            "-b:a",
-            bitrate,
-            str(tmp_out),
-        ]
-    )
-    tmp_out.replace(output_mp3)
+    tmp_out = output_mp3.with_name(f"{output_mp3.stem}.{uuid.uuid4().hex[:8]}.tmp.mp3")
+    try:
+        _run_ffmpeg(
+            [
+                "-i",
+                str(input_path),
+                "-af",
+                af,
+                "-ar",
+                str(SAMPLE_RATE),
+                "-ac",
+                "1",
+                "-c:a",
+                "libmp3lame",
+                "-b:a",
+                bitrate,
+                str(tmp_out),
+            ]
+        )
+        tmp_out.replace(output_mp3)
+    finally:
+        try:
+            tmp_out.unlink(missing_ok=True)
+        except OSError:
+            pass
     return output_mp3
 
 
@@ -241,27 +254,33 @@ def join_clips_with_micro_gap(
             "\n".join(f"file '{p.as_posix()}'" for p in wav_parts),
             encoding="utf-8",
         )
-        tmp_out = output_mp3.with_suffix(".tmp.mp3")
-        _run_ffmpeg(
-            [
-                "-f",
-                "concat",
-                "-safe",
-                "0",
-                "-i",
-                str(concat_list),
-                "-ar",
-                str(SAMPLE_RATE),
-                "-ac",
-                "1",
-                "-c:a",
-                "libmp3lame",
-                "-b:a",
-                bitrate,
-                str(tmp_out),
-            ]
-        )
-        tmp_out.replace(output_mp3)
+        tmp_out = output_mp3.with_name(f"{output_mp3.stem}.{uuid.uuid4().hex[:8]}.tmp.mp3")
+        try:
+            _run_ffmpeg(
+                [
+                    "-f",
+                    "concat",
+                    "-safe",
+                    "0",
+                    "-i",
+                    str(concat_list),
+                    "-ar",
+                    str(SAMPLE_RATE),
+                    "-ac",
+                    "1",
+                    "-c:a",
+                    "libmp3lame",
+                    "-b:a",
+                    bitrate,
+                    str(tmp_out),
+                ]
+            )
+            tmp_out.replace(output_mp3)
+        finally:
+            try:
+                tmp_out.unlink(missing_ok=True)
+            except OSError:
+                pass
     return output_mp3
 
 
@@ -320,31 +339,37 @@ def stitch_sequence_to_mp3(
         concat_file = tmp / "sequence.txt"
         concat_file.write_text("\n".join(list_entries), encoding="utf-8")
 
-        tmp_out = output_mp3.with_suffix(".tmp.mp3")
-        _run_ffmpeg(
-            [
-                "-f",
-                "concat",
-                "-safe",
-                "0",
-                "-i",
-                str(concat_file),
-                "-ar",
-                str(SAMPLE_RATE),
-                "-ac",
-                "1",
-                "-c:a",
-                "libmp3lame",
-                "-b:a",
-                bitrate,
-                "-metadata",
-                f"title={title}",
-                "-metadata",
-                "artist=StudyWhisper",
-                "-metadata",
-                "album=Study Dictation Notes",
-                str(tmp_out),
-            ]
-        )
-        tmp_out.replace(output_mp3)
+        tmp_out = output_mp3.with_name(f"{output_mp3.stem}.{uuid.uuid4().hex[:8]}.tmp.mp3")
+        try:
+            _run_ffmpeg(
+                [
+                    "-f",
+                    "concat",
+                    "-safe",
+                    "0",
+                    "-i",
+                    str(concat_file),
+                    "-ar",
+                    str(SAMPLE_RATE),
+                    "-ac",
+                    "1",
+                    "-c:a",
+                    "libmp3lame",
+                    "-b:a",
+                    bitrate,
+                    "-metadata",
+                    f"title={title}",
+                    "-metadata",
+                    "artist=StudyWhisper",
+                    "-metadata",
+                    "album=Study Dictation Notes",
+                    str(tmp_out),
+                ]
+            )
+            tmp_out.replace(output_mp3)
+        finally:
+            try:
+                tmp_out.unlink(missing_ok=True)
+            except OSError:
+                pass
     return output_mp3

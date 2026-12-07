@@ -25,7 +25,7 @@ from .questions import format_question_label, resolve_selection
 from .timing import (
     estimate_spoken_duration_sec,
     estimate_writing_pause_sec,
-    split_pause_for_soft_repeat,
+    split_pause_for_repeats,
 )
 
 # ── Bilingual Punctuation Vocabularies ───────────────────────────────────────
@@ -407,43 +407,49 @@ class TimelineBuilder:
             if trailing_puncts:
                 write_pause = round(write_pause + 0.30 * len(trailing_puncts), 2)
 
-            # Soft Auto-Repeat (only for meaningful chunks with >= 2 words or >= 8 chars)
+            # Configurable Chunk Repeats (1..10 total plays; default 3 = 1 main + 2 soft repeats)
+            effective_repeats = (
+                self.settings.chunk_repeat_count
+                if self.settings.soft_auto_repeat
+                else 1
+            )
             should_repeat = (
-                self.settings.soft_auto_repeat
+                effective_repeats > 1
                 and not is_heading
-                and (seg.word_count >= 2 or len(seg.text) >= 8)
+                and (seg.word_count >= 2 or len(seg.text) >= 6)
             )
 
             if should_repeat:
-                p_before, p_after = split_pause_for_soft_repeat(write_pause)
-                self._emit_pause(
-                    p_before,
-                    seg.lang,
-                    block_id,
-                    display_text=seg.text,
-                    context=f"{context} · Writing",
-                    scalable=True,
-                    sent_idx=sent_idx,
-                )
-                r_eid, r_idx = self._next_id()
-                self._add(
-                    DictationEvent(
-                        id=r_eid,
-                        index=r_idx,
-                        kind="chunk_repeat",
-                        language=seg.lang,
-                        text=seg.text,
+                inter_pauses, p_after = split_pause_for_repeats(write_pause, effective_repeats)
+                for rep_idx, gap_sec in enumerate(inter_pauses, start=2):
+                    self._emit_pause(
+                        gap_sec,
+                        seg.lang,
+                        block_id,
                         display_text=seg.text,
-                        context_label=f"{context} · Soft repeat",
-                        spans=seg.spans,
-                        volume_db=-2.8,
-                        rate_scale=max(0.82, self.settings.dictation_rate - 0.04),
-                        block_id=block_id,
-                        sentence_index=sent_idx,
-                        word_count=seg.word_count,
+                        context=f"{context} · Writing",
+                        scalable=True,
+                        sent_idx=sent_idx,
                     )
-                )
-                # Announce brisk gentle punctuation right after the soft repeat so it lands naturally at the end
+                    r_eid, r_idx = self._next_id()
+                    self._add(
+                        DictationEvent(
+                            id=r_eid,
+                            index=r_idx,
+                            kind="chunk_repeat",
+                            language=seg.lang,
+                            text=seg.text,
+                            display_text=seg.text,
+                            context_label=f"{context} · Repeat {rep_idx}/{effective_repeats}",
+                            spans=seg.spans,
+                            volume_db=-2.8,
+                            rate_scale=max(0.82, self.settings.dictation_rate - 0.04),
+                            block_id=block_id,
+                            sentence_index=sent_idx,
+                            word_count=seg.word_count,
+                        )
+                    )
+                # Announce brisk gentle punctuation right after the final repeat so it lands naturally at the end
                 for tp in trailing_puncts:
                     self._emit_punct(tp.text, lang, block_id, sent_idx, context=context)
                 self._emit_pause(

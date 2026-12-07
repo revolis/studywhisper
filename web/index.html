@@ -156,151 +156,196 @@
 
           <div class="card">
             <div class="card-header">
-              <div class="card-title">🎛️ Dictation & Voice Settings</div>
+              <div class="card-title">🎛️ Dictation &amp; Voice Settings</div>
               <span class="badge badge-teal" id="activeProviderBadge">Edge Neural (Free)</span>
             </div>
 
-            <div class="settings-grid">
-              <div class="field">
-                <label class="field-label">Study Mode</label>
-                <select id="studyMode" class="select">
-                  <option value="understand_and_dictate">Understand First + Dictate (Recommended)</option>
-                  <option value="direct_chunk">Direct 4–5 Word Chunking (Faster)</option>
-                  <option value="listen_only">Listen-Only Revision</option>
-                </select>
+            <!-- Quick Study Mood Presets -->
+            <div class="mood-presets-wrap">
+              <div class="settings-section-label">Quick Mood Presets</div>
+              <div class="mood-presets-row" role="group" aria-label="Study mood presets">
+                <button type="button" class="mood-btn active" data-mood="calm">🧘 Calm Study · 3×</button>
+                <button type="button" class="mood-btn" data-mood="memorize">🧠 Deep Memorize · 5×</button>
+                <button type="button" class="mood-btn" data-mood="fast">⚡ Fast Copy · 1×</button>
+                <button type="button" class="mood-btn" data-mood="listen">🎧 Listen Only</button>
               </div>
+            </div>
 
-              <div class="field">
-                <label class="field-label">Pause Control Mode</label>
-                <select id="advanceMode" class="select">
-                  <option value="auto">Auto-Timed Pauses (Hands-Free)</option>
-                  <option value="manual">Tap / Spacebar to Advance</option>
-                </select>
-              </div>
-
-              <div class="field">
-                <label class="field-label">
-                  <span>Writing Pause Speed</span>
-                  <span id="speedValLabel" style="color:var(--amber)">1.0x (Comfortable)</span>
-                </label>
-                <input id="writingSpeed" class="range-input" type="range" min="0.5" max="2.0" step="0.1" value="1.0" />
-              </div>
-
-              <div class="field">
-                <label class="field-label">Punctuation Cues (Gentle & Brisk)</label>
-                <select id="punctuationMode" class="select">
-                  <option value="gentle_all">Gentle Brisk · All (, . ? : brackets)</option>
-                  <option value="important">Important Only (, . ? :)</option>
-                  <option value="minimal">Minimal (. ? :)</option>
-                  <option value="none">Off (No spoken punctuation)</option>
-                </select>
-              </div>
-
-              <div class="field">
-                <label class="field-label">Marks Tags ([3 Marks] / [४ अङ्क])</label>
-                <select id="marksMode" class="select">
-                  <option value="cue">Announce as Study Cue (Don't write)</option>
-                  <option value="skip">Skip Silently</option>
-                  <option value="dictate">Dictate to Write</option>
-                </select>
-              </div>
-
-              <div class="field">
-                <label class="field-label">Guide Clue Detail</label>
-                <select id="cueStyle" class="select">
-                  <option value="concise">Concise (Fast & Crisp)</option>
-                  <option value="guided">Detailed Step-by-Step</option>
-                </select>
-              </div>
-
-              <div class="field">
-                <label class="field-label">
-                  <span>English Chunk Words</span>
-                  <span id="chunkEnVal">5 words</span>
-                </label>
-                <input id="chunkSizeEn" class="range-input" type="range" min="3" max="7" step="1" value="5" />
-              </div>
-
-              <div class="field">
-                <label class="field-label">
-                  <span>Nepali Chunk Words</span>
-                  <span id="chunkNeVal">4 words</span>
-                </label>
-                <input id="chunkSizeNe" class="range-input" type="range" min="2" max="6" step="1" value="4" />
-              </div>
-
-              <label class="toggle-row">
-                <span>🔁 Soft Auto-Repeat (each 4–5 word chunk)</span>
-                <input id="softAutoRepeat" type="checkbox" checked />
-              </label>
-
-              <label class="toggle-row">
-                <span>🔔 Soft Wooden Chimes (Cue separator)</span>
-                <input id="chimesEnabled" type="checkbox" checked />
-              </label>
-
-              <label class="toggle-row">
-                <span>🎧 Gentle Close-to-Ear EQ (Anti-fatigue)</span>
-                <input id="gentleEqEnabled" type="checkbox" checked />
-              </label>
-
-              <label class="toggle-row">
-                <span>🧹 Auto-Clean AI Citations ([1], [2])</span>
-                <input id="stripCitations" type="checkbox" checked />
-              </label>
-
-              <div class="field">
-                <label class="field-label" for="audioQualityMode">
-                  <span>Audio Quality / Data Saver</span>
-                  <span id="effectiveQualityBadge" style="color:var(--teal);font-size:0.72rem;">96 kbps</span>
-                </label>
-                <select id="audioQualityMode" class="select">
-                  <option value="auto">Auto (48kbps Slow Net / 96kbps Wi-Fi)</option>
-                  <option value="low_data">Low-Data School Mode (48kbps · 2× Faster)</option>
-                  <option value="standard">Standard Clarity (96kbps)</option>
-                </select>
-              </div>
-
-              <label class="toggle-row">
-                <span>⚡ Cloud Backup Voice Auto-Failover</span>
-                <input id="autoFailover" type="checkbox" checked />
-              </label>
-
-              <div class="field full" style="border-top:1px solid var(--border);padding-top:12px;margin-top:4px;">
-                <label class="field-label">TTS Voice Engine</label>
-                <select id="providerSelect" class="select">
-                  <option value="edge">Microsoft Edge Neural (100% Free · EN + NE)</option>
-                  <option value="gemini">Google Gemini TTS (API Key · Warm Gentle EN + NE)</option>
-                  <option value="azure">Microsoft Azure Speech (API Key · Gentle SSML EN + NE)</option>
-                  <option value="aws">Amazon Polly (AWS Credits · Generative EN + Nepali Hybrid)</option>
-                </select>
-              </div>
-
-              <div class="field" id="awsFallbackField" style="display:none;">
-                <label class="field-label">Nepali Voice Engine (AWS Hybrid)</label>
-                <select id="nepaliFallbackSelect" class="select">
-                  <option value="edge">Edge Neural (Free Nepali)</option>
-                  <option value="azure">Azure Speech (Nepali)</option>
-                  <option value="gemini">Gemini TTS (Nepali)</option>
-                </select>
-              </div>
-
-              <div class="field">
-                <label class="field-label">English Voice</label>
-                <div class="voice-row">
-                  <select id="voiceEnSelect" class="select"></select>
-                  <button class="btn btn-sm" id="btnTestEn" type="button">▶ Test</button>
+            <!-- Essential Controls (Always Visible) -->
+            <div class="settings-section">
+              <div class="settings-section-label">Study Pace &amp; Repetition</div>
+              <div class="settings-grid">
+                <div class="field">
+                  <label class="field-label" for="studyMode">Study Mode</label>
+                  <select id="studyMode" class="select">
+                    <option value="understand_and_dictate">Understand First + Dictate (Recommended)</option>
+                    <option value="direct_chunk">Direct 4–5 Word Chunking (Faster)</option>
+                    <option value="listen_only">Listen-Only Revision</option>
+                  </select>
                 </div>
-              </div>
 
-              <div class="field">
-                <label class="field-label">Nepali Voice (नेपाली)</label>
-                <div class="voice-row">
-                  <select id="voiceNeSelect" class="select"></select>
-                  <button class="btn btn-sm" id="btnTestNe" type="button">▶ Test</button>
+                <div class="field">
+                  <label class="field-label" for="chunkRepeatCount">
+                    <span>🔁 Repeat Each Chunk</span>
+                    <span id="repeatCountBadge" style="color:var(--amber);">3× Default</span>
+                  </label>
+                  <select id="chunkRepeatCount" class="select">
+                    <option value="1">1 time (Speak once · No repeat)</option>
+                    <option value="2">2 times (1 soft repeat)</option>
+                    <option value="3" selected>3 times (Default · 2 soft repeats)</option>
+                    <option value="4">4 times (3 soft repeats)</option>
+                    <option value="5">5 times (Deep practice)</option>
+                    <option value="6">6 times</option>
+                    <option value="7">7 times</option>
+                    <option value="8">8 times</option>
+                    <option value="9">9 times</option>
+                    <option value="10">10 times (Max memorization)</option>
+                  </select>
+                </div>
+
+                <div class="field">
+                  <label class="field-label" for="advanceMode">Pause Control Mode</label>
+                  <select id="advanceMode" class="select">
+                    <option value="auto">Auto-Timed Pauses (Hands-Free)</option>
+                    <option value="manual">Tap / Spacebar to Advance</option>
+                  </select>
+                </div>
+
+                <div class="field">
+                  <label class="field-label" for="writingSpeed">
+                    <span>Writing Pause Speed</span>
+                    <span id="speedValLabel" style="color:var(--amber)">1.0x (Comfortable)</span>
+                  </label>
+                  <input id="writingSpeed" class="range-input" type="range" min="0.5" max="2.0" step="0.1" value="1.0" />
                 </div>
               </div>
             </div>
+
+            <!-- Default Voices Section (Neerja EN + Hemkala NE) -->
+            <div class="settings-section">
+              <div class="settings-section-label">Voices · Default: Neerja (EN) &amp; Hemkala (नेपाली)</div>
+              <div class="settings-grid">
+                <div class="field">
+                  <label class="field-label" for="voiceEnSelect">English Voice</label>
+                  <div class="voice-row">
+                    <select id="voiceEnSelect" class="select"></select>
+                    <button class="btn btn-sm" id="btnTestEn" type="button">▶ Test</button>
+                  </div>
+                </div>
+
+                <div class="field">
+                  <label class="field-label" for="voiceNeSelect">Nepali Voice (नेपाली)</label>
+                  <div class="voice-row">
+                    <select id="voiceNeSelect" class="select"></select>
+                    <button class="btn btn-sm" id="btnTestNe" type="button">▶ Test</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Collapsible Fine-Tune & Advanced Settings -->
+            <details class="settings-advanced" id="advancedSettingsPanel">
+              <summary class="settings-advanced-summary">
+                <span>⚙️ Fine-Tune, Punctuation, Audio Quality &amp; Voice Engine</span>
+                <span class="settings-advanced-hint">Tap to expand</span>
+              </summary>
+
+              <div class="settings-grid" style="margin-top:12px;">
+                <div class="field">
+                  <label class="field-label" for="punctuationMode">Punctuation Cues (Gentle &amp; Brisk)</label>
+                  <select id="punctuationMode" class="select">
+                    <option value="gentle_all">Gentle Brisk · All (, . ? : brackets)</option>
+                    <option value="important">Important Only (, . ? :)</option>
+                    <option value="minimal">Minimal (. ? :)</option>
+                    <option value="none">Off (No spoken punctuation)</option>
+                  </select>
+                </div>
+
+                <div class="field">
+                  <label class="field-label" for="marksMode">Marks Tags ([3 Marks] / [४ अङ्क])</label>
+                  <select id="marksMode" class="select">
+                    <option value="cue">Announce as Study Cue (Don't write)</option>
+                    <option value="skip">Skip Silently</option>
+                    <option value="dictate">Dictate to Write</option>
+                  </select>
+                </div>
+
+                <div class="field">
+                  <label class="field-label" for="cueStyle">Guide Clue Detail</label>
+                  <select id="cueStyle" class="select">
+                    <option value="concise">Concise (Fast &amp; Crisp)</option>
+                    <option value="guided">Detailed Step-by-Step</option>
+                  </select>
+                </div>
+
+                <div class="field">
+                  <label class="field-label" for="audioQualityMode">
+                    <span>Audio Quality / Data Saver</span>
+                    <span id="effectiveQualityBadge" style="color:var(--teal);font-size:0.72rem;">96 kbps</span>
+                  </label>
+                  <select id="audioQualityMode" class="select">
+                    <option value="auto">Auto (48kbps Slow Net / 96kbps Wi-Fi)</option>
+                    <option value="low_data">Low-Data School Mode (48kbps · 2× Faster)</option>
+                    <option value="standard">Standard Clarity (96kbps)</option>
+                  </select>
+                </div>
+
+                <div class="field">
+                  <label class="field-label" for="chunkSizeEn">
+                    <span>English Chunk Words</span>
+                    <span id="chunkEnVal">5 words</span>
+                  </label>
+                  <input id="chunkSizeEn" class="range-input" type="range" min="3" max="7" step="1" value="5" />
+                </div>
+
+                <div class="field">
+                  <label class="field-label" for="chunkSizeNe">
+                    <span>Nepali Chunk Words</span>
+                    <span id="chunkNeVal">4 words</span>
+                  </label>
+                  <input id="chunkSizeNe" class="range-input" type="range" min="2" max="6" step="1" value="4" />
+                </div>
+
+                <label class="toggle-row">
+                  <span>🔔 Soft Wooden Chimes (Cue separator)</span>
+                  <input id="chimesEnabled" type="checkbox" checked />
+                </label>
+
+                <label class="toggle-row">
+                  <span>🎧 Gentle Close-to-Ear EQ (Anti-fatigue)</span>
+                  <input id="gentleEqEnabled" type="checkbox" checked />
+                </label>
+
+                <label class="toggle-row">
+                  <span>🧹 Auto-Clean AI Citations ([1], [2])</span>
+                  <input id="stripCitations" type="checkbox" checked />
+                </label>
+
+                <label class="toggle-row">
+                  <span>⚡ Cloud Backup Voice Auto-Failover</span>
+                  <input id="autoFailover" type="checkbox" checked />
+                </label>
+
+                <div class="field full" style="border-top:1px solid var(--border);padding-top:12px;margin-top:4px;">
+                  <label class="field-label" for="providerSelect">TTS Voice Engine</label>
+                  <select id="providerSelect" class="select">
+                    <option value="edge">Microsoft Edge Neural (100% Free · EN + NE)</option>
+                    <option value="gemini">Google Gemini TTS (API Key · Warm Gentle EN + NE)</option>
+                    <option value="azure">Microsoft Azure Speech (API Key · Gentle SSML EN + NE)</option>
+                    <option value="aws">Amazon Polly (AWS Credits · Generative EN + Nepali Hybrid)</option>
+                  </select>
+                </div>
+
+                <div class="field full" id="awsFallbackField" style="display:none;">
+                  <label class="field-label" for="nepaliFallbackSelect">Nepali Voice Engine (AWS Hybrid)</label>
+                  <select id="nepaliFallbackSelect" class="select">
+                    <option value="edge">Edge Neural (Free Nepali)</option>
+                    <option value="azure">Azure Speech (Nepali)</option>
+                    <option value="gemini">Gemini TTS (Nepali)</option>
+                  </select>
+                </div>
+              </div>
+            </details>
           </div>
         </div>
 
@@ -391,6 +436,18 @@
             <button class="btn btn-sm" id="btnSlowerPause">− Longer Pause</button>
             <span id="liveSpeedReadout" class="badge badge-teal">1.0x</span>
             <button class="btn btn-sm" id="btnFasterPause">+ Shorter Pause</button>
+            <select id="liveChunkRepeatCount" class="select live-repeat-select" aria-label="Repeat each chunk count" title="Change chunk repeats mid-session">
+              <option value="1">🔁 Repeat: 1×</option>
+              <option value="2">🔁 Repeat: 2×</option>
+              <option value="3" selected>🔁 Repeat: 3×</option>
+              <option value="4">🔁 Repeat: 4×</option>
+              <option value="5">🔁 Repeat: 5×</option>
+              <option value="6">🔁 Repeat: 6×</option>
+              <option value="7">🔁 Repeat: 7×</option>
+              <option value="8">🔁 Repeat: 8×</option>
+              <option value="9">🔁 Repeat: 9×</option>
+              <option value="10">🔁 Repeat: 10×</option>
+            </select>
             <button class="btn btn-sm" id="btnQuickToggleAdvance">Mode: Auto-Timed</button>
           </div>
 

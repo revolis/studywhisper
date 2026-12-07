@@ -74,7 +74,7 @@ const state = {
   failoverNotified: false,
 };
 
-const PREFS_STORAGE_KEY = "studywhisper_prefs_v1";
+const PREFS_STORAGE_KEY = "studywhisper_prefs_v2";
 const OFFLINE_DB_NAME = "studywhisper_offline_v1";
 const OFFLINE_STORE_NAME = "packs";
 const OFFLINE_AUDIO_CACHE = "studywhisper-offline-audio-v1";
@@ -277,10 +277,29 @@ function updateEffectiveQualityBadge() {
   badge.style.color = eff === "low_data" ? "var(--amber)" : "var(--teal)";
 }
 
+function getChunkRepeatCount() {
+  const el = $("chunkRepeatCount");
+  const val = parseInt(el ? el.value : "3", 10);
+  if (Number.isNaN(val)) return 3;
+  return Math.max(1, Math.min(10, val));
+}
+
+function syncRepeatCountUI(count) {
+  const clamped = Math.max(1, Math.min(10, parseInt(count, 10) || 3));
+  if ($("chunkRepeatCount")) $("chunkRepeatCount").value = String(clamped);
+  if ($("liveChunkRepeatCount")) $("liveChunkRepeatCount").value = String(clamped);
+  if ($("repeatCountBadge")) {
+    $("repeatCountBadge").textContent =
+      clamped === 1 ? "1× (No repeat)" : clamped === 3 ? "3× Default" : `${clamped}× per chunk`;
+  }
+}
+
 function getSettingsFromUI() {
+  const repeatCount = getChunkRepeatCount();
   return {
     study_mode: $("studyMode").value,
-    soft_auto_repeat: $("softAutoRepeat").checked,
+    chunk_repeat_count: repeatCount,
+    soft_auto_repeat: repeatCount > 1,
     punctuation_mode: $("punctuationMode").value,
     writing_speed_multiplier: parseFloat($("writingSpeed").value),
     chunk_size_en: parseInt($("chunkSizeEn").value, 10),
@@ -940,7 +959,8 @@ function renderTimelineList(tl) {
       body = `Write pause · ${eff.toFixed(1)}s`;
       meta = ev.scalable_pause ? "dynamic" : "fixed";
     } else if (ev.kind === "chunk_repeat") {
-      label = "repeat";
+      const mRep = /Repeat\s+(\d+\/\d+)/i.exec(ev.context_label || "");
+      label = mRep ? `rep ${mRep[1]}` : "repeat";
     } else if (ev.kind === "punctuation") {
       label = "punct";
     }
@@ -2377,6 +2397,7 @@ function adjustPauseSpeed(delta) {
 
 function savePreferencesToStorage() {
   try {
+    const repeatCount = getChunkRepeatCount();
     const prefs = {
       studyMode: $("studyMode").value,
       advanceMode: $("advanceMode").value,
@@ -2386,7 +2407,8 @@ function savePreferencesToStorage() {
       cueStyle: $("cueStyle").value,
       chunkSizeEn: $("chunkSizeEn").value,
       chunkSizeNe: $("chunkSizeNe").value,
-      softAutoRepeat: $("softAutoRepeat").checked,
+      chunkRepeatCount: repeatCount,
+      softAutoRepeat: repeatCount > 1,
       chimesEnabled: $("chimesEnabled").checked,
       gentleEqEnabled: $("gentleEqEnabled").checked,
       stripCitations: $("stripCitations").checked,
@@ -2439,7 +2461,13 @@ function loadPreferencesFromStorage() {
     $("chunkSizeNe").value = String(prefs.chunkSizeNe);
     $("chunkNeVal").textContent = `${$("chunkSizeNe").value} words`;
   }
-  if (typeof prefs.softAutoRepeat === "boolean") $("softAutoRepeat").checked = prefs.softAutoRepeat;
+  if (prefs.chunkRepeatCount != null) {
+    syncRepeatCountUI(prefs.chunkRepeatCount);
+  } else if (typeof prefs.softAutoRepeat === "boolean") {
+    syncRepeatCountUI(prefs.softAutoRepeat ? 3 : 1);
+  } else {
+    syncRepeatCountUI(3);
+  }
   if (typeof prefs.chimesEnabled === "boolean") $("chimesEnabled").checked = prefs.chimesEnabled;
   if (typeof prefs.gentleEqEnabled === "boolean") $("gentleEqEnabled").checked = prefs.gentleEqEnabled;
   if (typeof prefs.stripCitations === "boolean") $("stripCitations").checked = prefs.stripCitations;
@@ -2447,8 +2475,68 @@ function loadPreferencesFromStorage() {
   if (typeof prefs.autoFailover === "boolean" && $("autoFailover")) $("autoFailover").checked = prefs.autoFailover;
 
   state.advanceMode = $("advanceMode").value || "auto";
+  updateMoodPresetHighlights();
   updateEffectiveQualityBadge();
   updatePlayButtonUI();
+}
+
+const MOOD_PRESETS = {
+  calm: {
+    label: "🧘 Calm Study (3× Repeat · 1.0x)",
+    studyMode: "understand_and_dictate",
+    chunkRepeatCount: 3,
+    writingSpeed: 1.0,
+    punctuationMode: "gentle_all",
+  },
+  memorize: {
+    label: "🧠 Deep Memorize (5× Repeat · 0.9x)",
+    studyMode: "understand_and_dictate",
+    chunkRepeatCount: 5,
+    writingSpeed: 0.9,
+    punctuationMode: "important",
+  },
+  fast: {
+    label: "⚡ Fast Copy (1× · Direct · 1.3x)",
+    studyMode: "direct_chunk",
+    chunkRepeatCount: 1,
+    writingSpeed: 1.3,
+    punctuationMode: "minimal",
+  },
+  listen: {
+    label: "🎧 Listen-Only Revision",
+    studyMode: "listen_only",
+    chunkRepeatCount: 1,
+    writingSpeed: 1.0,
+    punctuationMode: "none",
+  },
+};
+
+function updateMoodPresetHighlights() {
+  const mode = $("studyMode")?.value;
+  const rep = getChunkRepeatCount();
+  document.querySelectorAll(".mood-btn").forEach((btn) => {
+    const p = MOOD_PRESETS[btn.dataset.mood];
+    if (!p) return;
+    const isMatch =
+      mode === p.studyMode &&
+      (mode === "listen_only" || rep === p.chunkRepeatCount);
+    btn.classList.toggle("active", isMatch);
+  });
+}
+
+function applyMoodPreset(moodKey) {
+  const p = MOOD_PRESETS[moodKey];
+  if (!p) return;
+  $("studyMode").value = p.studyMode;
+  syncRepeatCountUI(p.chunkRepeatCount);
+  $("writingSpeed").value = String(p.writingSpeed);
+  $("speedValLabel").textContent = speedLabel(p.writingSpeed);
+  $("punctuationMode").value = p.punctuationMode;
+  updateMoodPresetHighlights();
+  updatePlayButtonUI();
+  savePreferencesToStorage();
+  if ($("rawText").value.trim()) buildTimeline(true);
+  showToast(`Mood applied: ${p.label}`);
 }
 
 function applyVoicePreferencesFromStorage() {
@@ -4420,9 +4508,38 @@ function bindUI() {
     });
   });
 
+  // Quick Mood Presets
+  document.querySelectorAll(".mood-btn").forEach((btn) => {
+    btn.addEventListener("click", () => applyMoodPreset(btn.dataset.mood));
+  });
+
+  // Live Repeat Count selector in Study Player (stays synced with Prepare Settings)
+  if ($("liveChunkRepeatCount")) {
+    $("liveChunkRepeatCount").addEventListener("change", async () => {
+      const nextCount = parseInt($("liveChunkRepeatCount").value, 10) || 3;
+      const wasPlaying = state.isPlaying;
+      const prevQId = state.currentQuestionId;
+      syncRepeatCountUI(nextCount);
+      updateMoodPresetHighlights();
+      savePreferencesToStorage();
+      if ($("rawText").value.trim()) {
+        await buildTimeline(true);
+        if (prevQId && state.activeQuestions.some((q) => q.question_id === prevQId)) {
+          const targetQ = state.activeQuestions.find((q) => q.question_id === prevQId);
+          if (targetQ && targetQ.start_event_index >= 0) {
+            jumpToIndex(targetQ.start_event_index, wasPlaying);
+          }
+        }
+      }
+      showToast(nextCount === 1 ? "Chunk repeat off (1×)" : `Repeating each chunk ${nextCount}×`);
+    });
+  }
+
   // Rebuild script automatically when structural settings change
-  ["studyMode", "softAutoRepeat", "punctuationMode", "marksMode", "cueStyle", "chunkSizeEn", "chunkSizeNe", "chimesEnabled", "stripCitations"].forEach((id) => {
+  ["studyMode", "chunkRepeatCount", "punctuationMode", "marksMode", "cueStyle", "chunkSizeEn", "chunkSizeNe", "chimesEnabled", "stripCitations"].forEach((id) => {
     $(id).addEventListener("change", () => {
+      if (id === "chunkRepeatCount") syncRepeatCountUI($("chunkRepeatCount").value);
+      updateMoodPresetHighlights();
       savePreferencesToStorage();
       if ($("rawText").value.trim()) buildTimeline(true);
     });

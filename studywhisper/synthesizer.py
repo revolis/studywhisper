@@ -14,6 +14,18 @@ from .models import DictationEvent, DictationSettings, DictationTimeline, Langua
 from .providers import edge_failover_circuit, get_failover_candidates, synthesize_raw_clip
 
 
+# Per-clip-key async locks prevent duplicate parallel synthesis & temp-file collisions
+_CLIP_LOCKS: dict[str, asyncio.Lock] = {}
+
+
+def _get_clip_lock(key: str) -> asyncio.Lock:
+    lock = _CLIP_LOCKS.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _CLIP_LOCKS[key] = lock
+    return lock
+
+
 def bitrate_for_settings(settings: DictationSettings) -> str:
     """Return MP3 bitrate for settings ('48k' for low_data school mode, else '96k')."""
     return "48k" if settings.audio_quality == "low_data" else "96k"
@@ -84,25 +96,28 @@ async def _synthesize_single_provider_cached(
     if cached_mp3.exists() and cached_mp3.stat().st_size > 200:
         return cached_mp3
 
-    with tempfile.TemporaryDirectory() as tmpdir:
-        raw_file = await synthesize_raw_clip(
-            text=text,
-            lang=lang,
-            provider=provider,
-            voice=voice,
-            rate_scale=rate_scale,
-            is_cue=is_cue,
-            creds=creds,
-            out_dir=Path(tmpdir),
-        )
-        await asyncio.to_thread(
-            master_audio_to_mp3,
-            raw_file,
-            cached_mp3,
-            settings.gentle_eq_enabled,
-            volume_db,
-            bitrate,
-        )
+    async with _get_clip_lock(key):
+        if cached_mp3.exists() and cached_mp3.stat().st_size > 200:
+            return cached_mp3
+        with tempfile.TemporaryDirectory() as tmpdir:
+            raw_file = await synthesize_raw_clip(
+                text=text,
+                lang=lang,
+                provider=provider,
+                voice=voice,
+                rate_scale=rate_scale,
+                is_cue=is_cue,
+                creds=creds,
+                out_dir=Path(tmpdir),
+            )
+            await asyncio.to_thread(
+                master_audio_to_mp3,
+                raw_file,
+                cached_mp3,
+                settings.gentle_eq_enabled,
+                volume_db,
+                bitrate,
+            )
     return cached_mp3
 
 
@@ -313,28 +328,39 @@ async def export_timeline_to_mp3(
     concurrency: int = 4,
     progress_cb: Optional[Callable[[int, int, str], None]] = None,
 ) -> Path:
-    """Synthesize all events (with deduped cache & concurrency) and stitch into a single offline MP3."""
+    """Synthesize all unique events (deduped by audio_key) and stitch into a single offline MP3."""
     creds = load_credentials()
     settings = timeline.settings
     playable = [e for e in timeline.events if e.kind != "pause"]
-    total = len(playable)
+
+    # Deduplicate by audio_key so 3x..10x repeats and repeated punctuation synthesize only ONCE!
+    unique_events: list[DictationEvent] = []
+    seen_keys: set[str] = set()
+    for ev in playable:
+        k = ev.audio_key or ev.id
+        if k not in seen_keys:
+            seen_keys.add(k)
+            unique_events.append(ev)
+
+    total = len(unique_events)
     done = 0
     sem = asyncio.Semaphore(concurrency)
-    event_audio: dict[str, Optional[Path]] = {}
+    key_audio: dict[str, Optional[Path]] = {}
 
     if progress_cb:
         progress_cb(0, total, "Preparing gentle voice clips...")
 
     async def _worker(ev: DictationEvent) -> None:
         nonlocal done
+        k = ev.audio_key or ev.id
         async with sem:
             path = await synthesize_event_audio(ev, settings, creds=creds)
-            event_audio[ev.id] = path
+            key_audio[k] = path
             done += 1
             if progress_cb:
-                progress_cb(done, total, f"Synthesized {done} / {total} clips")
+                progress_cb(done, total, f"Synthesized {done} / {total} unique clips")
 
-    await asyncio.gather(*(_worker(ev) for ev in playable))
+    await asyncio.gather(*(_worker(ev) for ev in unique_events))
 
     if progress_cb:
         progress_cb(total, total, "Mastering and stitching final offline MP3...")
@@ -346,7 +372,7 @@ async def export_timeline_to_mp3(
             sec = (ev.base_pause_sec / mult) if ev.scalable_pause else ev.base_pause_sec
             sequence.append(("silence", round(sec, 3)))
         else:
-            clip = event_audio.get(ev.id)
+            clip = key_audio.get(ev.audio_key or ev.id)
             if clip:
                 sequence.append(("clip", clip))
                 # Tiny breathing room after spoken clips so words never crash together

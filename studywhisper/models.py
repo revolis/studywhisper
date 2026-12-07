@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Literal, Optional
-from pydantic import BaseModel, Field
+from typing import Any, Literal, Optional
+from pydantic import BaseModel, Field, model_validator
 
 Language = Literal["en", "ne"]
 LanguageOverride = Literal["auto", "en", "ne"]
@@ -84,6 +84,7 @@ class DictationSettings(BaseModel):
     """Full configuration for dictation pacing, cues, voice providers, and audio."""
 
     study_mode: StudyMode = "understand_and_dictate"
+    chunk_repeat_count: int = Field(default=3, ge=1, le=10)
     soft_auto_repeat: bool = True
     punctuation_mode: PunctuationMode = "gentle_all"
     writing_speed_multiplier: float = Field(default=1.0, ge=0.4, le=2.5)
@@ -93,12 +94,12 @@ class DictationSettings(BaseModel):
     gentle_eq_enabled: bool = True
     cue_style: CueStyle = "concise"
 
-    # Voice & TTS provider settings
+    # Voice & TTS provider settings (Default: Neerja EN + Hemkala NE)
     provider: ProviderName = "edge"
     nepali_fallback_provider: FallbackProviderName = "edge"
     audio_quality: AudioQuality = "standard"
     auto_failover: bool = True
-    voice_en: str = "en-US-JennyNeural"
+    voice_en: str = "en-IN-NeerjaNeural"
     voice_ne: str = "ne-NP-HemkalaNeural"
     dictation_rate: float = Field(default=0.90, ge=0.70, le=1.20)
     understand_rate: float = Field(default=0.96, ge=0.75, le=1.25)
@@ -107,6 +108,31 @@ class DictationSettings(BaseModel):
     # Parse options & question queue selection bundled for convenience
     parse: ParseOptions = Field(default_factory=ParseOptions)
     question_selection: QuestionSelection = Field(default_factory=QuestionSelection)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _sync_repeat_fields(cls, data: Any) -> Any:
+        """Keep `chunk_repeat_count` (1..10, default 3) and legacy `soft_auto_repeat` in sync."""
+        if not isinstance(data, dict):
+            return data
+        out = dict(data)
+        has_count = out.get("chunk_repeat_count") is not None
+        has_flag = "soft_auto_repeat" in out and out["soft_auto_repeat"] is not None
+
+        if has_count:
+            try:
+                cnt = int(out["chunk_repeat_count"])
+            except (TypeError, ValueError):
+                cnt = 3
+            cnt = max(1, min(10, cnt))
+            out["chunk_repeat_count"] = cnt
+            out["soft_auto_repeat"] = cnt > 1
+        elif has_flag:
+            if out["soft_auto_repeat"] is False:
+                out["chunk_repeat_count"] = 1
+            else:
+                out["chunk_repeat_count"] = 3
+        return out
 
 
 class DocumentBlock(BaseModel):

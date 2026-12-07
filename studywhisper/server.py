@@ -248,6 +248,7 @@ class IosExportMp3Request(BaseModel):
     writing_speed_multiplier: float = Field(default=1.0, ge=0.4, le=2.5)
     bitrate: str = "96k"
     study_mode: Optional[Literal["understand_and_dictate", "direct_chunk", "listen_only"]] = None
+    chunk_repeat_count: Optional[int] = Field(default=None, ge=1, le=10)
     soft_auto_repeat: Optional[bool] = None
 
 
@@ -445,7 +446,7 @@ async def test_voice(req: TestVoiceRequest) -> FileResponse:
     settings = DictationSettings(
         provider=req.provider,
         gentle_eq_enabled=req.gentle_eq_enabled,
-        voice_en=req.voice if req.language == "en" else "en-US-JennyNeural",
+        voice_en=req.voice if req.language == "en" else "en-IN-NeerjaNeural",
         voice_ne=req.voice if req.language == "ne" else "ne-NP-HemkalaNeural",
     )
     try:
@@ -1038,8 +1039,12 @@ async def ios_export_mp3(req: IosExportMp3Request) -> FileResponse:
     }
     if req.study_mode is not None:
         updates["study_mode"] = req.study_mode
-    if req.soft_auto_repeat is not None:
+    if req.chunk_repeat_count is not None:
+        updates["chunk_repeat_count"] = req.chunk_repeat_count
+        updates["soft_auto_repeat"] = req.chunk_repeat_count > 1
+    elif req.soft_auto_repeat is not None:
         updates["soft_auto_repeat"] = req.soft_auto_repeat
+        updates["chunk_repeat_count"] = 3 if req.soft_auto_repeat else 1
     settings = settings.model_copy(update=updates)
 
     ensure_data_dirs()

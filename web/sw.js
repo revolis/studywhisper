@@ -1,6 +1,6 @@
 /* StudyWhisper Service Worker — Zero-Signal App Shell Cache + Preserved Offline School Audio */
 
-const CACHE_NAME = "studywhisper-shell-v7";
+const CACHE_NAME = "studywhisper-shell-v8";
 const OFFLINE_AUDIO_CACHE = "studywhisper-offline-audio-v1";
 const PRESERVED_CACHES = new Set([CACHE_NAME, OFFLINE_AUDIO_CACHE]);
 

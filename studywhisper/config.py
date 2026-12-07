@@ -142,9 +142,9 @@ def get_public_provider_status() -> dict[str, Any]:
 VOICE_CATALOG: dict[str, dict[str, list[dict[str, str]]]] = {
     "edge": {
         "en": [
-            {"id": "en-US-JennyNeural", "label": "Jenny (US Female · Soft & Clear)", "recommended": "true"},
+            {"id": "en-IN-NeerjaNeural", "label": "Neerja (South Asian English · Familiar & Warm)", "recommended": "true"},
+            {"id": "en-US-JennyNeural", "label": "Jenny (US Female · Soft & Clear)"},
             {"id": "en-US-AvaMultilingualNeural", "label": "Ava (Multilingual Female · Smooth)"},
-            {"id": "en-IN-NeerjaNeural", "label": "Neerja (South Asian English · Familiar & Warm)"},
             {"id": "en-US-AriaNeural", "label": "Aria (US Female · Gentle & Expressive)"},
             {"id": "en-GB-SoniaNeural", "label": "Sonia (UK Female · Calm & Crisp)"},
             {"id": "en-US-AndrewMultilingualNeural", "label": "Andrew (Multilingual Male · Calm & Warm)"},
@@ -173,9 +173,9 @@ VOICE_CATALOG: dict[str, dict[str, list[dict[str, str]]]] = {
     },
     "azure": {
         "en": [
-            {"id": "en-US-JennyNeural", "label": "Jenny (US Female · Native Gentle SSML)", "recommended": "true"},
+            {"id": "en-IN-NeerjaNeural", "label": "Neerja (South Asian Female · Clear & Warm)", "recommended": "true"},
+            {"id": "en-US-JennyNeural", "label": "Jenny (US Female · Native Gentle SSML)"},
             {"id": "en-US-AriaNeural", "label": "Aria (US Female · Empathetic/Gentle SSML)"},
-            {"id": "en-IN-NeerjaNeural", "label": "Neerja (South Asian Female · Clear)"},
             {"id": "en-US-DavisNeural", "label": "Davis (US Male · Calm/Gentle SSML)"},
         ],
         "ne": [
@@ -185,9 +185,9 @@ VOICE_CATALOG: dict[str, dict[str, list[dict[str, str]]]] = {
     },
     "aws": {
         "en": [
-            {"id": "Ruth", "label": "Ruth (US Female · Generative Soft & Natural)", "recommended": "true"},
+            {"id": "Kajal", "label": "Kajal (South Asian Female · Neural Clear)", "recommended": "true"},
+            {"id": "Ruth", "label": "Ruth (US Female · Generative Soft & Natural)"},
             {"id": "Danielle", "label": "Danielle (US Female · Generative Warm)"},
-            {"id": "Kajal", "label": "Kajal (South Asian Female · Neural Clear)"},
             {"id": "Joanna", "label": "Joanna (US Female · Neural Crisp)"},
             {"id": "Matthew", "label": "Matthew (US Male · Generative Calm)"},
             {"id": "Stephen", "label": "Stephen (US Male · Generative Gentle)"},
@@ -201,4 +201,4 @@ def default_voice_for(provider: str, lang: str) -> str:
     voices = VOICE_CATALOG.get(provider, {}).get(lang, [])
     if voices:
         return voices[0]["id"]
-    return "en-US-JennyNeural" if lang == "en" else "ne-NP-HemkalaNeural"
+    return "en-IN-NeerjaNeural" if lang == "en" else "ne-NP-HemkalaNeural"

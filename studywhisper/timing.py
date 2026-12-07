@@ -87,6 +87,28 @@ def split_pause_for_soft_repeat(total_pause_sec: float) -> tuple[float, float]:
     return before, after
 
 
+def split_pause_for_repeats(total_pause_sec: float, repeat_count: int) -> tuple[list[float], float]:
+    """Split pauses smoothly for 1..10 total chunk speakings.
+
+    Returns (inter_repeat_pauses, final_finish_pause):
+    - repeat_count == 1: no repeats, full pause after the single play.
+    - repeat_count == 2: classic 2-play dictation split (original + 1 soft repeat).
+    - repeat_count 3..10: calm, rhythmic inter-repeat gaps (1.0s-1.85s) so even
+      high repeat counts (5x-10x) feel steady for writing & memorization, followed
+      by a comfortable closing pause to finish writing.
+    """
+    count = max(1, min(10, int(repeat_count)))
+    if count <= 1:
+        return [], round(total_pause_sec, 2)
+    if count == 2:
+        before, after = split_pause_for_soft_repeat(total_pause_sec)
+        return [before], after
+
+    inter = round(max(1.0, min(1.85, total_pause_sec * 0.28)), 2)
+    final = round(max(1.15, total_pause_sec * 0.48), 2)
+    return [inter] * (count - 1), final
+
+
 def estimate_spoken_duration_sec(text: str, lang: Language, rate_scale: float = 1.0) -> float:
     """Roughly estimate spoken audio length for timeline preview before TTS runs."""
     words = max(1, len(text.split()))
