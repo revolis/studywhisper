@@ -1,0 +1,82 @@
+{
+  "name": "StudyWhisper — Study Dictation",
+  "short_name": "StudyWhisper",
+  "description": "Gentle English & Nepali eyes-free study dictation coach with smart writing pauses, Apple Shortcuts control, and offline MP3 export.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0b0f17",
+  "theme_color": "#0b0f17",
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/static/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Quick Study",
+      "short_name": "Study",
+      "description": "Open StudyWhisper eyes-free dictation player",
+      "url": "/?tab=study&autoplay=1",
+      "icons": [
+        {
+          "src": "/icons/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Offline MP3 Export",
+      "short_name": "MP3",
+      "description": "Generate and download offline MP3 dictation files",
+      "url": "/?tab=export",
+      "icons": [
+        {
+          "src": "/icons/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "iPhone Shortcuts Hub",
+      "short_name": "Shortcuts",
+      "description": "Configure Apple Shortcuts, Action Button & remote control",
+      "url": "/?tab=ios",
+      "icons": [
+        {
+          "src": "/icons/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    }
+  ]
+}

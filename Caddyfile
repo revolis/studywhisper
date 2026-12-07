@@ -1,0 +1,25 @@
+{$DOMAIN:localhost} {
+	encode zstd gzip
+
+	header {
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+	}
+
+	# Never buffer Server-Sent Events for live Apple Shortcuts remote control
+	@sse {
+		path /api/remote/stream
+	}
+	handle @sse {
+		reverse_proxy studywhisper:8765 {
+			flush_interval -1
+			header_up X-Forwarded-Proto {scheme}
+		}
+	}
+
+	handle {
+		reverse_proxy studywhisper:8765 {
+			header_up X-Forwarded-Proto {scheme}
+		}
+	}
+}

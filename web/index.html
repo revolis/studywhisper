@@ -1,0 +1,921 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b0f17" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="StudyWhisper" />
+  <title>StudyWhisper — English & Nepali Study Dictation</title>
+  <link rel="manifest" href="/static/manifest.json" />
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <img src="/static/icon.svg" alt="StudyWhisper" />
+      <div>
+        <div class="brand-title">StudyWhisper</div>
+        <div class="brand-sub">English & नेपाली · Eyes-Free Dictation</div>
+      </div>
+    </div>
+
+    <nav class="nav-tabs" role="tablist">
+      <button class="nav-tab active" data-tab="prepare">1. Prepare Notes</button>
+      <button class="nav-tab" data-tab="study">2. Study Player</button>
+      <button class="nav-tab" data-tab="export">3. Offline MP3</button>
+      <button class="nav-tab" data-tab="ios">4. iPhone & Shortcuts</button>
+    </nav>
+
+    <div class="topbar-actions">
+      <button class="btn btn-sm" id="btnOpenLibrary" title="Saved Study Notes & School Packs">📚 Library</button>
+      <button class="btn btn-sm" id="btnOpenSettings" title="Configure Free & Cloud API Keys">🔑 API Keys</button>
+      <button class="btn btn-sm btn-danger" id="btnLockApp" style="display:none;" title="Lock StudyWhisper & Sign Out">🔒 Lock</button>
+    </div>
+  </header>
+
+  <!-- Zero-Signal Airplane / School Offline Banner (auto-shown when navigator.onLine === false) -->
+  <div id="offlineStatusBanner" class="offline-banner" style="display:none;">
+    <span id="offlineBannerText">✈️ Offline Mode · Studying from School Pack</span>
+    <button type="button" class="btn btn-sm" id="btnOfflineOpenPacks">🎒 School Packs</button>
+  </div>
+
+  <main class="container">
+    <!-- ══════════ TAB 1: PREPARE & SCRIPT ══════════ -->
+    <section id="view-prepare" class="view active">
+      <div class="prepare-grid">
+        <div>
+          <div class="card">
+            <div class="card-header">
+              <div class="card-title">📝 Paste Your Past-Year Q&A</div>
+              <div class="sample-bar">
+                <button class="btn btn-sm btn-sample-15q" id="btnSampleMulti15" title="Load 15-Question Past-Year Exam Set (Q1–Q15)">📋 Load 15-Q Set</button>
+                <button class="btn btn-sm" id="btnSampleNe">Load Nepali Q&A</button>
+                <button class="btn btn-sm" id="btnSampleEn">Load English Q&A</button>
+                <button class="btn btn-sm" id="btnSampleShort">Quick Demo</button>
+              </div>
+            </div>
+
+            <div class="title-row">
+              <input id="noteTitle" class="input" type="text" placeholder="Note title (e.g., Q1: Personal Selling - Marketing)" />
+              <button class="btn" id="btnSaveNote">💾 Save</button>
+            </div>
+
+            <textarea id="rawText" class="textarea" placeholder="Paste your English or Nepali Question & Answer copied straight from AI chatbot here...&#10;&#10;Citations like [1], [2] are cleaned automatically. Headings, Q1/Ans, points, paragraphs, and Nepali+English terms are detected automatically!"></textarea>
+
+            <div class="stats-strip">
+              <div id="parseStats" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                <span class="badge">Paste notes and click Build Script</span>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button class="btn" id="btnBuildScript">✨ Build Script</button>
+                <button class="btn btn-pack-school" id="btnPackForSchool" title="Download all audio clips locally for 0-signal Airplane Mode study at school">🎒 Pack for School (Offline)</button>
+                <button class="btn btn-primary" id="btnStartStudy">🎧 Start Dictation</button>
+              </div>
+            </div>
+
+            <!-- Live School Offline Pack Progress & Status Strip -->
+            <div id="packProgressBox" class="pack-progress-box" style="display:none;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:0.8rem;margin-bottom:6px;">
+                <span id="packProgressMsg">Packing audio clips for offline school study...</span>
+                <span id="packProgressPct" class="badge badge-teal">0%</span>
+              </div>
+              <div class="progress-bar-wrap" style="margin-bottom:0;">
+                <div class="progress-bar-fill" id="packProgressFill"></div>
+              </div>
+            </div>
+
+            <div id="offlinePackReadyBar" class="pack-ready-bar" style="display:none;">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;flex:1;">
+                <span class="badge badge-teal" id="offlinePackBadge">🎒 Offline Ready</span>
+                <span class="pack-ready-meta" id="offlinePackMeta">Stored on this device for zero-signal playback &amp; Q-jumps</span>
+              </div>
+              <button type="button" class="btn btn-sm btn-danger" id="btnRemoveCurrentPack" title="Delete cached offline audio pack from this device">🗑 Remove Pack</button>
+            </div>
+          </div>
+
+          <!-- Question Range & Custom Study Queue Card (auto-shown when >= 2 questions detected) -->
+          <div class="card qnav-card" id="questionNavCard" style="display:none;">
+            <div class="card-header">
+              <div class="card-title">🧭 Question Range & Custom Study Queue</div>
+              <span class="badge badge-amber" id="qNavCountBadge">0 questions detected</span>
+            </div>
+
+            <div class="q-mode-tabs" role="tablist" aria-label="Question Selection Mode">
+              <button type="button" class="q-mode-tab active" data-qmode="all" id="qModeAll">All Questions</button>
+              <button type="button" class="q-mode-tab" data-qmode="from" id="qModeFrom">Start From Q#</button>
+              <button type="button" class="q-mode-tab" data-qmode="custom" id="qModeCustom">Custom Queue (e.g. 5, 7, 13)</button>
+            </div>
+
+            <!-- Panel: All Questions -->
+            <div class="q-mode-panel active" id="qPanelAll">
+              <p class="q-panel-hint" id="qAllHint">
+                All detected questions will play in order. Click any question below to start from that Q# instead.
+              </p>
+              <div class="q-chips-grid" id="qAllChips"></div>
+            </div>
+
+            <!-- Panel: Start From Q# -->
+            <div class="q-mode-panel" id="qPanelFrom">
+              <div class="q-from-controls">
+                <input id="qFromSearch" class="input q-search-input" type="text" placeholder="Filter or type Q# (e.g. 3, 13, १३)..." autocomplete="off" />
+                <select id="qFromSelect" class="select q-from-select" aria-label="Start from question"></select>
+              </div>
+              <p class="q-panel-hint">Click any chip below to start from that question through the end:</p>
+              <div class="q-chips-grid" id="qFromChips"></div>
+            </div>
+
+            <!-- Panel: Custom Queue -->
+            <div class="q-mode-panel" id="qPanelCustom">
+              <div class="q-expr-row">
+                <input id="qCustomExprInput" class="input" type="text" placeholder="e.g. 5, 7, 13  or  3-6, 13  or  11, 6  or  ५, ७, १३" autocomplete="off" />
+                <button type="button" class="btn btn-primary" id="btnApplyCustomExpr">Apply</button>
+              </div>
+              <div class="q-expr-feedback" id="qCustomFeedback"></div>
+              <div class="q-quick-actions">
+                <span class="q-panel-hint" style="margin:0;">Click chips in exact study order:</span>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  <button type="button" class="btn btn-sm" id="btnQSelectAll">Select All</button>
+                  <button type="button" class="btn btn-sm" id="btnQClear">Clear</button>
+                  <button type="button" class="btn btn-sm" id="btnQReverse">⇄ Reverse</button>
+                </div>
+              </div>
+              <div class="q-chips-grid" id="qCustomChips"></div>
+            </div>
+
+            <!-- Active Queue Summary Strip -->
+            <div class="q-summary-strip" id="qSummaryStrip">
+              <span class="badge badge-teal" id="qSummaryBadge">Queue</span>
+              <span class="q-summary-text" id="qSummaryText">All questions ready</span>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div class="card-title">🎛️ Dictation & Voice Settings</div>
+              <span class="badge badge-teal" id="activeProviderBadge">Edge Neural (Free)</span>
+            </div>
+
+            <div class="settings-grid">
+              <div class="field">
+                <label class="field-label">Study Mode</label>
+                <select id="studyMode" class="select">
+                  <option value="understand_and_dictate">Understand First + Dictate (Recommended)</option>
+                  <option value="direct_chunk">Direct 4–5 Word Chunking (Faster)</option>
+                  <option value="listen_only">Listen-Only Revision</option>
+                </select>
+              </div>
+
+              <div class="field">
+                <label class="field-label">Pause Control Mode</label>
+                <select id="advanceMode" class="select">
+                  <option value="auto">Auto-Timed Pauses (Hands-Free)</option>
+                  <option value="manual">Tap / Spacebar to Advance</option>
+                </select>
+              </div>
+
+              <div class="field">
+                <label class="field-label">
+                  <span>Writing Pause Speed</span>
+                  <span id="speedValLabel" style="color:var(--amber)">1.0x (Comfortable)</span>
+                </label>
+                <input id="writingSpeed" class="range-input" type="range" min="0.5" max="2.0" step="0.1" value="1.0" />
+              </div>
+
+              <div class="field">
+                <label class="field-label">Punctuation Cues (Gentle & Brisk)</label>
+                <select id="punctuationMode" class="select">
+                  <option value="gentle_all">Gentle Brisk · All (, . ? : brackets)</option>
+                  <option value="important">Important Only (, . ? :)</option>
+                  <option value="minimal">Minimal (. ? :)</option>
+                  <option value="none">Off (No spoken punctuation)</option>
+                </select>
+              </div>
+
+              <div class="field">
+                <label class="field-label">Marks Tags ([3 Marks] / [४ अङ्क])</label>
+                <select id="marksMode" class="select">
+                  <option value="cue">Announce as Study Cue (Don't write)</option>
+                  <option value="skip">Skip Silently</option>
+                  <option value="dictate">Dictate to Write</option>
+                </select>
+              </div>
+
+              <div class="field">
+                <label class="field-label">Guide Clue Detail</label>
+                <select id="cueStyle" class="select">
+                  <option value="concise">Concise (Fast & Crisp)</option>
+                  <option value="guided">Detailed Step-by-Step</option>
+                </select>
+              </div>
+
+              <div class="field">
+                <label class="field-label">
+                  <span>English Chunk Words</span>
+                  <span id="chunkEnVal">5 words</span>
+                </label>
+                <input id="chunkSizeEn" class="range-input" type="range" min="3" max="7" step="1" value="5" />
+              </div>
+
+              <div class="field">
+                <label class="field-label">
+                  <span>Nepali Chunk Words</span>
+                  <span id="chunkNeVal">4 words</span>
+                </label>
+                <input id="chunkSizeNe" class="range-input" type="range" min="2" max="6" step="1" value="4" />
+              </div>
+
+              <label class="toggle-row">
+                <span>🔁 Soft Auto-Repeat (each 4–5 word chunk)</span>
+                <input id="softAutoRepeat" type="checkbox" checked />
+              </label>
+
+              <label class="toggle-row">
+                <span>🔔 Soft Wooden Chimes (Cue separator)</span>
+                <input id="chimesEnabled" type="checkbox" checked />
+              </label>
+
+              <label class="toggle-row">
+                <span>🎧 Gentle Close-to-Ear EQ (Anti-fatigue)</span>
+                <input id="gentleEqEnabled" type="checkbox" checked />
+              </label>
+
+              <label class="toggle-row">
+                <span>🧹 Auto-Clean AI Citations ([1], [2])</span>
+                <input id="stripCitations" type="checkbox" checked />
+              </label>
+
+              <div class="field">
+                <label class="field-label" for="audioQualityMode">
+                  <span>Audio Quality / Data Saver</span>
+                  <span id="effectiveQualityBadge" style="color:var(--teal);font-size:0.72rem;">96 kbps</span>
+                </label>
+                <select id="audioQualityMode" class="select">
+                  <option value="auto">Auto (48kbps Slow Net / 96kbps Wi-Fi)</option>
+                  <option value="low_data">Low-Data School Mode (48kbps · 2× Faster)</option>
+                  <option value="standard">Standard Clarity (96kbps)</option>
+                </select>
+              </div>
+
+              <label class="toggle-row">
+                <span>⚡ Cloud Backup Voice Auto-Failover</span>
+                <input id="autoFailover" type="checkbox" checked />
+              </label>
+
+              <div class="field full" style="border-top:1px solid var(--border);padding-top:12px;margin-top:4px;">
+                <label class="field-label">TTS Voice Engine</label>
+                <select id="providerSelect" class="select">
+                  <option value="edge">Microsoft Edge Neural (100% Free · EN + NE)</option>
+                  <option value="gemini">Google Gemini TTS (API Key · Warm Gentle EN + NE)</option>
+                  <option value="azure">Microsoft Azure Speech (API Key · Gentle SSML EN + NE)</option>
+                  <option value="aws">Amazon Polly (AWS Credits · Generative EN + Nepali Hybrid)</option>
+                </select>
+              </div>
+
+              <div class="field" id="awsFallbackField" style="display:none;">
+                <label class="field-label">Nepali Voice Engine (AWS Hybrid)</label>
+                <select id="nepaliFallbackSelect" class="select">
+                  <option value="edge">Edge Neural (Free Nepali)</option>
+                  <option value="azure">Azure Speech (Nepali)</option>
+                  <option value="gemini">Gemini TTS (Nepali)</option>
+                </select>
+              </div>
+
+              <div class="field">
+                <label class="field-label">English Voice</label>
+                <div class="voice-row">
+                  <select id="voiceEnSelect" class="select"></select>
+                  <button class="btn btn-sm" id="btnTestEn" type="button">▶ Test</button>
+                </div>
+              </div>
+
+              <div class="field">
+                <label class="field-label">Nepali Voice (नेपाली)</label>
+                <div class="voice-row">
+                  <select id="voiceNeSelect" class="select"></select>
+                  <button class="btn btn-sm" id="btnTestNe" type="button">▶ Test</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right column: Live Parsed Timeline Inspector -->
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">📋 Dictation Script Preview</div>
+            <span class="badge badge-amber" id="timelineSummaryBadge">0 steps</span>
+          </div>
+          <p style="font-size:0.78rem;color:var(--text-muted);margin-bottom:12px;">
+            Inspect exact 4–5 word chunks, bilingual cues, and dynamic writing pauses. Click any step to start dictating from that exact line.
+          </p>
+          <div id="timelineList" class="timeline-list">
+            <div style="color:var(--text-dim);font-size:0.86rem;padding:24px;text-align:center;">
+              Load a sample or paste your past-year Q&A to preview the smart dictation script.
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ══════════ TAB 2: EYES-FREE STUDY PLAYER ══════════ -->
+    <section id="view-study" class="view">
+      <div class="player-shell">
+        <div class="player-stage">
+          <div class="player-top-meta">
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+              <span class="badge badge-amber" id="playerContextBadge">Ready to study</span>
+              <span class="badge remote-pill" id="playerRemotePill" title="Apple Shortcuts live remote status">🟡 Connecting…</span>
+            </div>
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+              <span class="badge" id="playerCounterBadge">0 / 0</span>
+              <button class="btn btn-sm" id="btnToggleHideText">👁️ Hide Text</button>
+              <button class="btn btn-sm btn-teal" id="btnBlindMode">📱 Blind Touch Pad</button>
+            </div>
+          </div>
+
+          <!-- iOS Autoplay Gesture Unlock Banner (shown only if Safari blocks un-gestured autoplay on deep-link) -->
+          <button type="button" id="autoplayTapBanner" class="autoplay-tap-banner" style="display:none;">
+            <span class="autoplay-tap-title" id="autoplayTapTitle">▶ Tap Anywhere to Start Dictation</span>
+            <span class="autoplay-tap-sub">Unlocks iPhone AirPods, Lock Screen &amp; Dynamic Island audio</span>
+          </button>
+
+          <!-- Live Question Switcher Bar (auto-shown on multi-question sets) -->
+          <div class="player-q-bar" id="playerQuestionBar" style="display:none;">
+            <div class="player-q-bar-top">
+              <span class="badge badge-teal player-q-badge" id="playerQuestionBadge">Q1 of 15 · Active: Q1</span>
+              <div class="player-q-actions">
+                <button type="button" class="btn btn-sm" id="btnPrevQuestion" title="Previous Question">⏮ Prev Q</button>
+                <button type="button" class="btn btn-sm btn-primary" id="btnOpenJumpModal" title="Instant Jump to any Question (G or J)">🧭 Jump to Q#</button>
+                <button type="button" class="btn btn-sm" id="btnNextQuestion" title="Next Question">Next Q ⏭</button>
+              </div>
+            </div>
+            <div class="player-q-pills" id="playerQuickQPills" aria-label="Quick question jump pills"></div>
+          </div>
+
+          <div class="phase-ring-wrap">
+            <svg class="phase-ring-svg" viewBox="0 0 120 120">
+              <circle class="ring-bg" cx="60" cy="60" r="52"></circle>
+              <circle class="ring-fg" id="phaseRing" cx="60" cy="60" r="52"
+                      stroke-dasharray="326.72" stroke-dashoffset="0"></circle>
+            </svg>
+            <div class="ring-center">
+              <div class="ring-timer" id="ringTimer">Ready</div>
+              <div class="ring-status" id="ringStatus">Press Play</div>
+            </div>
+          </div>
+
+          <div id="currentPhrase" class="current-phrase">
+            Press Play to begin your gentle study dictation.
+          </div>
+          <div id="upcomingPreview" class="upcoming-preview"></div>
+
+          <div class="progress-bar-wrap" id="progressBarWrap" title="Click to jump">
+            <div class="progress-bar-fill" id="progressBarFill"></div>
+          </div>
+
+          <div class="controls-row">
+            <button class="btn" id="btnPrevSentence" title="Previous Sentence">⏮ Sentence</button>
+            <button class="btn" id="btnRepeatChunk" title="Repeat Current Chunk (R)">↺ Repeat</button>
+            <button class="btn btn-primary play-main-btn" id="btnPlayPause">▶ Start</button>
+            <button class="btn btn-teal" id="btnManualNext" style="display:none;">Next Chunk ⏭</button>
+            <button class="btn" id="btnNextChunk" title="Skip to Next Chunk (→)">Skip ⏭</button>
+          </div>
+
+          <div class="live-adjust-bar">
+            <span class="badge">Pause Speed:</span>
+            <button class="btn btn-sm" id="btnSlowerPause">− Longer Pause</button>
+            <span id="liveSpeedReadout" class="badge badge-teal">1.0x</span>
+            <button class="btn btn-sm" id="btnFasterPause">+ Shorter Pause</button>
+            <button class="btn btn-sm" id="btnQuickToggleAdvance">Mode: Auto-Timed</button>
+          </div>
+
+          <div class="shortcuts-hint">
+            Keyboard: <b>Space</b> Play/Pause (or Next in Tap Mode) · <b>R</b> Repeat Chunk · <b>G / J</b> Jump to Q# · <b>← / →</b> Prev/Next · <b>↑ / ↓</b> Adjust Pause Speed · Earbud tap supported
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ══════════ TAB 3: OFFLINE MP3 EXPORT & PHONE SYNC ══════════ -->
+    <section id="view-export" class="view">
+      <div class="export-grid">
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">🎧 Export Offline MP3 (For Phone Listening)</div>
+            <span class="badge badge-amber" id="exportEstBadge">Ready</span>
+          </div>
+          <p style="font-size:0.84rem;color:var(--text-muted);margin-bottom:14px;">
+            Generates one complete, gently mastered MP3 with every 4–5 word chunk, soft chime, bilingual cue, auto-repeat, and exact writing pause baked in — ready for 100% offline study on your phone.
+          </p>
+
+          <!-- Offline MP3 Export Scope Banner -->
+          <div id="exportScopeBanner" class="export-scope-banner">
+            <div class="export-scope-info">
+              <span class="badge badge-indigo" id="exportScopeModeBadge">Export Scope</span>
+              <span class="export-scope-text" id="exportScopeText">Exporting: Full Note</span>
+            </div>
+            <button type="button" class="btn btn-sm" id="btnEditExportScope" style="display:none;">✏️ Change Queue</button>
+          </div>
+
+          <div class="settings-grid" style="margin-bottom:14px;">
+            <div class="field">
+              <label class="field-label">MP3 File Name / Title</label>
+              <input id="exportTitle" class="input" type="text" placeholder="Marketing_Q1_Dictation" />
+            </div>
+            <div class="field">
+              <label class="field-label">Audio Quality</label>
+              <select id="exportBitrate" class="select">
+                <option value="96k">96 kbps · Crisp & Small File (Recommended)</option>
+                <option value="128k">128 kbps · High Clarity</option>
+                <option value="64k">64 kbps · Ultra-Compact</option>
+              </select>
+            </div>
+          </div>
+
+          <button class="btn btn-primary btn-lg" id="btnStartExport" style="width:100%;">
+            ⬇️ Generate & Master Offline MP3
+          </button>
+
+          <div class="pack-tab3-strip">
+            <div style="min-width:0;flex:1;">
+              <div style="font-size:0.84rem;font-weight:700;color:var(--text);">🎒 Interactive School Pack (Zero-Signal App Mode)</div>
+              <div id="tab3OfflinePackInfo" style="font-size:0.76rem;color:var(--text-muted);">
+                Save all questions locally inside StudyWhisper for offline Q11→Q6 jumping, pause speed &amp; Blind Touch Pad with zero signal.
+              </div>
+            </div>
+            <button type="button" class="btn btn-pack-school" id="btnPackForSchoolTab3">🎒 Pack for School</button>
+          </div>
+
+          <div id="exportProgressBox" class="export-progress-box">
+            <div style="display:flex;justify-content:space-between;font-size:0.82rem;margin-bottom:6px;">
+              <span id="exportProgressMsg">Preparing...</span>
+              <span id="exportProgressPct">0%</span>
+            </div>
+            <div class="progress-bar-wrap" style="margin-bottom:10px;">
+              <div class="progress-bar-fill" id="exportProgressFill"></div>
+            </div>
+            <div id="exportDoneActions" style="display:none;gap:8px;align-items:center;flex-wrap:wrap;">
+              <a id="exportDownloadLink" class="btn btn-teal" href="#" download>⬇️ Download MP3 to Device</a>
+              <span id="exportFileSize" class="badge"></span>
+            </div>
+          </div>
+
+          <div style="margin-top:20px;border-top:1px solid var(--border);padding-top:14px;">
+            <div class="card-title" style="margin-bottom:8px;">📁 Previously Exported MP3s</div>
+            <div id="exportsList" class="export-list">
+              <div style="font-size:0.82rem;color:var(--text-dim);">No exported MP3 files yet.</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">📱 Open on Your Phone (Same Wi-Fi)</div>
+            <span class="badge badge-teal">Zero Cable Needed</span>
+          </div>
+          <div class="qr-box">
+            <img id="phoneQrImg" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='196' height='196'/%3E" alt="Scan to open on phone" />
+            <div class="phone-url-pill" id="phoneUrlText">Detecting Wi-Fi URL...</div>
+            <p style="font-size:0.8rem;color:var(--text-muted);max-width:340px;">
+              Scan this QR code with your phone camera while connected to the same Wi-Fi. You can stream live in <b>Blind Touch Mode</b> OR tap <b>Download MP3</b> directly onto your phone for offline study!
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ══════════ TAB 4: IPHONE 17 PWA & APPLE SHORTCUTS HUB ══════════ -->
+    <section id="view-ios" class="view">
+      <div class="ios-grid">
+        <!-- Card 1: Connection & Anywhere Access -->
+        <div class="card" id="iosConnectionCard">
+          <div class="card-header">
+            <div class="card-title">📡 iPhone 17 Connection &amp; Anywhere Access</div>
+            <span class="badge remote-pill" id="iosRemoteStatusBadge">🟡 Connecting…</span>
+          </div>
+
+          <div class="ios-qr-row">
+            <div class="qr-box qr-box-compact">
+              <img id="iosQrImg" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='148' height='148'/%3E" alt="Scan to open StudyWhisper on iPhone 17" />
+            </div>
+            <div class="ios-url-meta">
+              <div class="field-label" style="margin-bottom:4px;">Active iPhone Server URL</div>
+              <div class="phone-url-pill" id="iosEffectiveUrlText">Detecting URL...</div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
+                <button type="button" class="btn btn-sm btn-primary" id="btnCopyIosUrl">📋 Copy URL</button>
+                <button type="button" class="btn btn-sm" id="btnRefreshIosHub">🔄 Refresh</button>
+              </div>
+              <div id="networkConfigHint" class="ios-sub-hint" style="margin-top:8px;">
+                Home Wi-Fi LAN ready. Add a Tailscale or Cloudflare URL below for cellular access anywhere.
+              </div>
+            </div>
+          </div>
+
+          <div id="iosTokenRow" class="ios-token-box" style="display:none;">
+            <div class="field-label" style="margin-bottom:5px;">
+              <span>🔑 Apple Shortcut Secret Token</span>
+              <span class="badge badge-amber">Auto-embedded in Builder &amp; Recipes</span>
+            </div>
+            <div class="ios-token-controls">
+              <div class="phone-url-pill ios-token-pill" id="iosShortcutTokenPill"></div>
+              <button type="button" class="btn btn-sm btn-primary" id="btnCopyShortcutToken">📋 Copy Token</button>
+            </div>
+          </div>
+
+          <div class="ios-divider"></div>
+
+          <div class="field">
+            <label class="field-label" for="publicBaseUrlInput">
+              <span>Custom Server URL (Tailscale / Cloudflare Tunnel / Public Domain)</span>
+            </label>
+            <div class="ios-url-input-row">
+              <input id="publicBaseUrlInput" class="input" type="url" placeholder="https://study.yourdomain.com or http://100.x.y.z:8765" autocomplete="off" />
+              <button type="button" class="btn btn-teal" id="btnSavePublicUrl">💾 Save URL</button>
+              <button type="button" class="btn btn-sm" id="btnResetPublicUrl" title="Revert to local Wi-Fi LAN IP">Reset LAN</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Card 2: Interactive Apple Shortcut URL Builder -->
+        <div class="card" id="iosBuilderCard">
+          <div class="card-header">
+            <div class="card-title">🛠️ Interactive Apple Shortcut URL Builder</div>
+            <span class="badge badge-amber">1-Tap Deep Link</span>
+          </div>
+          <p class="ios-sub-hint" style="margin-bottom:12px;">
+            Generate an exact deep-link URL for Apple Shortcuts (<b>Open URLs</b> action) to jump straight into a note, starting Q#, or custom queue on iPhone 17.
+          </p>
+
+          <div class="settings-grid" style="margin-bottom:10px;">
+            <div class="field full">
+              <label class="field-label" for="iosBuilderSource">Study Note / Built-in Sample</label>
+              <select id="iosBuilderSource" class="select"></select>
+            </div>
+
+            <div class="field">
+              <label class="field-label" for="iosBuilderMode">Question Mode</label>
+              <select id="iosBuilderMode" class="select">
+                <option value="all">All Questions</option>
+                <option value="from">Start From Q#</option>
+                <option value="custom">Custom Queue (e.g. 5, 7, 13)</option>
+              </select>
+            </div>
+
+            <div class="field" id="iosBuilderQField">
+              <label class="field-label" id="iosBuilderQLabel" for="iosBuilderQInput">Starting Q# / Queue</label>
+              <input id="iosBuilderQInput" class="input" type="text" placeholder="e.g. 13 or 5, 7, 13" autocomplete="off" />
+            </div>
+
+            <label class="toggle-row">
+              <span>▶ Auto-play on open</span>
+              <input id="iosBuilderAutoplay" type="checkbox" checked />
+            </label>
+
+            <label class="toggle-row">
+              <span>📱 Open Blind Touch Pad</span>
+              <input id="iosBuilderBlind" type="checkbox" />
+            </label>
+          </div>
+
+          <div class="url-preview-box" id="iosGeneratedUrl">Generating deep-link URL...</div>
+
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
+            <button type="button" class="btn btn-primary" id="btnCopyBuilderUrl" style="flex:1;">📋 Copy URL</button>
+            <button type="button" class="btn btn-teal" id="btnTestBuilderUrl" style="flex:1;">▶ Test Launch</button>
+          </div>
+        </div>
+
+        <!-- Card 3 (Full Width): Ready-to-Build Apple Shortcuts Recipes -->
+        <div class="card ios-full-span" id="iosRecipesCard">
+          <div class="card-header">
+            <div class="card-title">⚡ Ready-to-Build Apple Shortcuts Recipes</div>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <span class="badge badge-indigo" id="iosRecipesCountBadge">Loading…</span>
+              <button type="button" class="btn btn-sm" id="btnReloadRecipes">↻ Reload</button>
+            </div>
+          </div>
+          <p class="ios-sub-hint" style="margin-bottom:12px;">
+            Every URL below uses your active server address automatically. Copy into Apple Shortcuts on iPhone 17 — or click <b>⚡ Test Command Now</b> to watch live SSE control in action!
+          </p>
+          <div id="iosRecipesGrid" class="recipes-grid">
+            <div style="color:var(--text-dim);font-size:0.84rem;padding:12px;">Loading Apple Shortcuts recipes...</div>
+          </div>
+        </div>
+
+        <!-- Card 4 (Full Width): Quick Setup Guides -->
+        <div class="ios-guides-grid ios-full-span">
+          <div class="card ios-guide-card">
+            <div class="card-title" style="margin-bottom:8px;">📲 Add to iPhone 17 Home Screen</div>
+            <ol class="ios-guide-steps">
+              <li>Open the active URL above in <b>Safari</b> on your iPhone 17.</li>
+              <li>Tap the <b>Share</b> button (square with up arrow) at the bottom of Safari.</li>
+              <li>Scroll down and tap <b>Add to Home Screen</b> → <b>Add</b>. Launches full-screen with Dynamic Island safe-area, Lock Screen media controls, and AirPods tap support!</li>
+            </ol>
+          </div>
+
+          <div class="card ios-guide-card">
+            <div class="card-title" style="margin-bottom:8px;">🔘 Action Button &amp; Back Tap Controls</div>
+            <ol class="ios-guide-steps">
+              <li>Create the <b>Action Button Play/Pause Toggle</b> or <b>Quick Jump to Q#</b> shortcut from the recipes above.</li>
+              <li>On iPhone 17, go to <b>Settings → Action Button → Shortcut</b> and assign your StudyWhisper shortcut for 1-press hands-free pause/resume!</li>
+              <li>Bonus: Go to <b>Settings → Accessibility → Touch → Back Tap → Double Tap</b> and link <b>Repeat Chunk</b> so tapping the back of your phone replays the last 4–5 words while writing!</li>
+            </ol>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ══════════ IPHONE 17 NATIVE GLASSMORPHIC BOTTOM TAB BAR (MOBILE <= 820px) ══════════ -->
+  <nav class="mobile-bottom-nav" id="mobileBottomNav" role="tablist" aria-label="Primary Navigation">
+    <button type="button" class="mobile-nav-item active" data-tab="prepare">
+      <span class="mobile-nav-icon" aria-hidden="true">📝</span>
+      <span class="mobile-nav-label">Prepare</span>
+    </button>
+    <button type="button" class="mobile-nav-item" data-tab="study">
+      <span class="mobile-nav-icon" aria-hidden="true">🎧</span>
+      <span class="mobile-nav-label">Study</span>
+    </button>
+    <button type="button" class="mobile-nav-item" data-tab="export">
+      <span class="mobile-nav-icon" aria-hidden="true">⬇️</span>
+      <span class="mobile-nav-label">MP3</span>
+    </button>
+    <button type="button" class="mobile-nav-item" data-tab="ios">
+      <span class="mobile-nav-icon" aria-hidden="true">📱</span>
+      <span class="mobile-nav-label">iPhone</span>
+    </button>
+  </nav>
+
+  <!-- ══════════ BLIND FULL-SCREEN PHONE TOUCH OVERLAY ══════════ -->
+  <div id="blindOverlay" class="blind-overlay">
+    <div class="blind-header">
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <span class="badge badge-amber" id="blindCounter">0 / 0</span>
+        <span class="badge badge-teal" id="blindQuestionBadge" style="display:none;">Q1 / 15</span>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <button type="button" class="btn btn-sm btn-primary" id="btnBlindJumpQ" style="display:none;" title="Jump to any Question">🧭 Q#</button>
+        <button class="btn btn-sm" id="btnExitBlind">✕ Exit Blind Pad</button>
+      </div>
+    </div>
+
+    <div class="blind-pad-center" id="blindTouchZone">
+      <div class="blind-status-big" id="blindStatusText">Tap anywhere to Play</div>
+      <div id="blindTimerText" style="font-size:2.4rem;font-weight:700;color:var(--teal);font-variant-numeric:tabular-nums;"></div>
+      <div class="blind-hint" id="blindHintText">
+        Single tap: Pause/Resume (or Next in Tap Mode) · Double tap: Repeat last chunk · Swipe left/right: Skip or Back
+      </div>
+    </div>
+
+    <div style="display:flex;gap:12px;width:100%;max-width:420px;">
+      <button class="btn" id="blindRepeatBtn" style="flex:1;padding:14px;">↺ Repeat</button>
+      <button class="btn btn-teal" id="blindNextBtn" style="flex:1;padding:14px;">Next ⏭</button>
+    </div>
+  </div>
+
+  <!-- ══════════ API KEYS & PROVIDERS MODAL ══════════ -->
+  <div id="settingsModal" class="modal-backdrop">
+    <div class="modal">
+      <div class="card-header">
+        <div class="card-title">🔑 TTS Voice Providers & API Keys</div>
+        <button class="btn btn-sm" id="btnCloseSettings">✕</button>
+      </div>
+      <p style="font-size:0.8rem;color:var(--text-muted);margin-bottom:14px;">
+        Keys are saved locally on your PC in <code>data/config.json</code>. Leave blank to keep using <b>100% Free Edge Neural TTS</b>!
+      </p>
+
+      <div class="provider-card">
+        <h4>
+          <span>1. Microsoft Edge Neural TTS</span>
+          <span class="badge badge-teal">Active · Free ($0)</span>
+        </h4>
+        <div class="provider-note">No API key required. Native Nepali (Hemkala & Sagar) + crisp English voices.</div>
+      </div>
+
+      <div class="provider-card">
+        <h4>
+          <span>2. Google Gemini TTS</span>
+          <span class="badge" id="statusGemini">Not set</span>
+        </h4>
+        <div class="provider-note">Prompt-guided soft, gentle, close-to-ear speaking tone in BOTH English & Nepali.</div>
+        <div class="settings-grid">
+          <div class="field">
+            <label class="field-label">Gemini API Key</label>
+            <input id="keyGemini" class="input" type="password" placeholder="AIza..." />
+          </div>
+          <div class="field">
+            <label class="field-label">TTS Model</label>
+            <input id="modelGemini" class="input" type="text" value="gemini-2.5-flash-preview-tts" />
+          </div>
+        </div>
+      </div>
+
+      <div class="provider-card">
+        <h4>
+          <span>3. Microsoft Azure AI Speech</span>
+          <span class="badge" id="statusAzure">Not set</span>
+        </h4>
+        <div class="provider-note">Official SSML with genuine 'gentle' English style + native Nepali (500k free chars/month).</div>
+        <div class="settings-grid">
+          <div class="field">
+            <label class="field-label">Azure Speech Key</label>
+            <input id="keyAzure" class="input" type="password" placeholder="Subscription key" />
+          </div>
+          <div class="field">
+            <label class="field-label">Region</label>
+            <input id="regionAzure" class="input" type="text" placeholder="e.g. centralindia or eastus" />
+          </div>
+        </div>
+      </div>
+
+      <div class="provider-card">
+        <h4>
+          <span>4. Amazon Polly (Your AWS Credits)</span>
+          <span class="badge" id="statusAws">Not set</span>
+        </h4>
+        <div class="provider-note">Ultra-natural Generative/Neural English (Ruth, Danielle, Kajal). Automatically pairs with Nepali fallback voice.</div>
+        <div class="settings-grid">
+          <div class="field">
+            <label class="field-label">AWS Access Key ID</label>
+            <input id="keyAwsId" class="input" type="password" placeholder="AKIA..." />
+          </div>
+          <div class="field">
+            <label class="field-label">AWS Secret Access Key</label>
+            <input id="keyAwsSecret" class="input" type="password" placeholder="Secret key" />
+          </div>
+          <div class="field full">
+            <label class="field-label">AWS Region</label>
+            <input id="regionAws" class="input" type="text" placeholder="us-east-1" />
+          </div>
+        </div>
+      </div>
+
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">
+        <button class="btn" id="btnCancelSettings">Cancel</button>
+        <button class="btn btn-primary" id="btnSaveSettings">💾 Save Keys Locally</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ══════════ SAVED LIBRARY & OFFLINE SCHOOL PACKS MODAL ══════════ -->
+  <div id="libraryModal" class="modal-backdrop">
+    <div class="modal modal-wide">
+      <div class="card-header">
+        <div class="card-title">📚 Saved Library &amp; Offline School Packs</div>
+        <button class="btn btn-sm" id="btnCloseLibrary">✕</button>
+      </div>
+
+      <!-- Offline School Pack Manager (stored locally in IndexedDB + Cache Storage) -->
+      <div id="offlinePacksSection" class="offline-packs-section">
+        <div class="offline-packs-header">
+          <div style="display:flex;align-items:center;gap:6px;">
+            <span class="badge badge-teal">🎒 Offline Ready</span>
+            <span style="font-size:0.84rem;font-weight:700;">School Offline Packs (0-Signal)</span>
+          </div>
+          <span class="badge" id="offlinePacksTotalBadge">0 packed</span>
+        </div>
+        <div id="offlinePacksList" class="library-list">
+          <div style="color:var(--text-dim);font-size:0.8rem;">No notes packed for offline school study yet. Click "🎒 Pack for School" on any note.</div>
+        </div>
+      </div>
+
+      <div class="ios-divider"></div>
+
+      <p style="font-size:0.8rem;color:var(--text-muted);margin-bottom:8px;">
+        Server Study Library — your saved past-year Q&amp;As with automatic resume position.
+      </p>
+      <div id="libraryList" class="library-list"></div>
+    </div>
+  </div>
+
+  <!-- ══════════ WHERE WOULD YOU LIKE TO START? LAUNCH PROMPT MODAL ══════════ -->
+  <div id="launchPromptModal" class="modal-backdrop">
+    <div class="modal modal-wide">
+      <div class="card-header">
+        <div class="card-title">🧭 Where Would You Like to Start?</div>
+        <button type="button" class="btn btn-sm" id="btnCloseLaunchModal">✕</button>
+      </div>
+      <p id="launchPromptSubtitle" style="font-size:0.84rem;color:var(--text-muted);margin-bottom:14px;">
+        Detected multiple questions. Choose where to start your dictation session:
+      </p>
+
+      <div class="launch-options">
+        <!-- Option A: Current Selection / All -->
+        <div class="launch-opt-card launch-opt-primary">
+          <div class="launch-opt-header">
+            <div>
+              <div class="launch-opt-title">Option A · Start with Current Selection</div>
+              <div class="launch-opt-desc" id="launchOptADesc">All Questions (Q1 → Q15)</div>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-sm" id="btnLaunchStartAllOverride" style="display:none;">All Q1→End</button>
+              <button type="button" class="btn btn-primary" id="btnLaunchOptionA">▶ Start Now</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Option B: Start from a specific Question # -->
+        <div class="launch-opt-card">
+          <div class="launch-opt-title">Option B · Start From a Specific Question #</div>
+          <div class="launch-opt-desc">Jump straight to any question (e.g. Q3 or Q13) and continue to the end.</div>
+          <div class="launch-from-row">
+            <input id="launchFromInput" class="input launch-q-input" type="text" placeholder="Q# (e.g. 3, 13)" autocomplete="off" />
+            <select id="launchFromSelect" class="select launch-from-select" aria-label="Choose starting question"></select>
+            <button type="button" class="btn btn-teal" id="btnLaunchFromStart">▶ Start From Q#</button>
+          </div>
+        </div>
+
+        <!-- Option C: Custom Questions in Order -->
+        <div class="launch-opt-card">
+          <div class="launch-opt-title">Option C · Custom Questions in Exact Order</div>
+          <div class="launch-opt-desc">Pick specific questions in the order you want (e.g. 5, 7, 13 or 3-6, 13).</div>
+          <div class="q-expr-row" style="margin-top:8px;">
+            <input id="launchCustomInput" class="input" type="text" placeholder="e.g. 5, 7, 13  or  11, 6  or  ५, ७, १३" autocomplete="off" />
+            <button type="button" class="btn btn-primary" id="btnLaunchCustomStart">▶ Start Queue</button>
+          </div>
+          <div class="q-expr-feedback" id="launchCustomFeedback"></div>
+          <div class="q-chips-grid q-chips-compact" id="launchCustomChips"></div>
+        </div>
+      </div>
+
+      <div class="launch-footer">
+        <label class="launch-remember">
+          <input type="checkbox" id="launchDontAskAgain" />
+          <span>Don't ask again for this note</span>
+        </label>
+        <button type="button" class="btn btn-sm" id="btnCancelLaunchModal">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ══════════ INSTANT LIVE QUESTION JUMP MODAL ══════════ -->
+  <div id="jumpQuestionModal" class="modal-backdrop modal-top-layer">
+    <div class="modal modal-wide">
+      <div class="card-header">
+        <div>
+          <div class="card-title">🧭 Instant Jump to Question</div>
+          <div id="jumpModalSubtitle" style="font-size:0.78rem;color:var(--text-muted);margin-top:2px;">
+            Stop current question and start any question immediately
+          </div>
+        </div>
+        <button type="button" class="btn btn-sm" id="btnCloseJumpModal">✕</button>
+      </div>
+
+      <div class="jump-input-row">
+        <label for="jumpQInput" class="jump-input-label">Go to Q#:</label>
+        <input id="jumpQInput" class="input" type="text" placeholder="Type number e.g. 6, 13, ६ and press Enter" autocomplete="off" />
+        <button type="button" class="btn btn-primary" id="btnJumpQGo">Jump</button>
+      </div>
+
+      <div class="jump-legend">
+        <span><i class="legend-dot dot-current"></i> Current</span>
+        <span><i class="legend-dot dot-done"></i> Completed ✓</span>
+        <span><i class="legend-dot dot-queued"></i> In Queue</span>
+        <span><i class="legend-dot dot-switch"></i> Outside filter (auto-switches)</span>
+      </div>
+
+      <div id="jumpQuestionList" class="jump-q-list"></div>
+    </div>
+  </div>
+
+  <!-- ══════════ PERSONAL PIN / PASSCODE LOCK OVERLAY ══════════ -->
+  <div id="pinLockOverlay" class="pin-lock-overlay" role="dialog" aria-modal="true" aria-labelledby="pinLockHeading">
+    <div class="pin-lock-card">
+      <div class="pin-lock-brand">
+        <img src="/static/icon.svg" alt="StudyWhisper" />
+        <div class="pin-lock-title" id="pinLockHeading">StudyWhisper</div>
+        <div class="pin-lock-sub">Personal Study Vault · Enter PIN to Unlock</div>
+      </div>
+
+      <form id="pinLockForm" class="pin-lock-form" autocomplete="off">
+        <input
+          id="pinInput"
+          class="input pin-input"
+          type="password"
+          inputmode="numeric"
+          autocomplete="current-password"
+          placeholder="Enter PIN / Passcode"
+          aria-label="Personal PIN"
+          required
+        />
+        <div id="pinErrorMsg" class="pin-error-msg" role="alert"></div>
+        <button type="submit" class="btn btn-primary btn-lg" id="btnPinUnlock" style="width:100%;">
+          🔓 Unlock StudyWhisper
+        </button>
+      </form>
+
+      <div class="pin-lock-hint">
+        Stays unlocked on this iPhone for 365 days via encrypted session cookie.
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
