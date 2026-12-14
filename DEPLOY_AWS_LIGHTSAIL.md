@@ -51,7 +51,7 @@ chmod +x deploy/setup_lightsail.sh deploy/update.sh
 newgrp docker
 ```
 
-`setup_lightsail.sh` installs Docker + Compose, adds a 1 GB swapfile (smooth FFmpeg headroom on 1 GB RAM), and configures UFW firewall rules.
+`setup_lightsail.sh` installs Docker + Compose, adds a 1 GB swapfile (smooth headroom for both the Vite multi-stage frontend build and FFmpeg on 1 GB RAM), and configures UFW firewall rules.
 
 ---
 
@@ -80,6 +80,8 @@ STUDYWHISPER_SHORTCUT_TOKEN=put_a_long_random_secret_here
 ```bash
 docker compose up -d --build
 ```
+
+> **Low-RAM Multi-Stage Build:** The `Dockerfile` compiles the React/Vite PWA in an isolated `node:22-slim` stage capped at `NODE_OPTIONS="--max-old-space-size=512"` and copies only the static `/web` bundle into the slim Python 3.13 + FFmpeg runtime image. Together with the 1 GB swapfile created by `setup_lightsail.sh`, builds complete cleanly on the $5/mo (1 GB RAM) Lightsail tier without OOMing.
 
 Verify health:
 

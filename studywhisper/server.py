@@ -5,21 +5,24 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import logging
 import re
 import socket
+import time
 import uuid
+from collections import deque
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal, Optional
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from .auth import (
     append_shortcut_token,
@@ -28,6 +31,7 @@ from .auth import (
     get_or_create_shortcut_token,
     is_auth_enabled,
     is_public_path,
+    is_public_unprotected,
     is_request_authenticated,
     login_rate_limiter,
     set_session_cookie,
@@ -38,14 +42,18 @@ from .config import (
     CHIMES_DIR,
     CLIPS_DIR,
     EXPORTS_DIR,
+    MAX_CLIP_CACHE_MB,
     ROOT_DIR,
     VOICE_CATALOG,
     ensure_data_dirs,
     get_public_provider_status,
     load_credentials,
+    load_glossary,
     resolve_phone_base_url,
     save_credentials,
+    save_glossary,
 )
+from .providers import get_failover_circuit_status, reset_failover_circuit
 from .ios_shortcuts import (
     VALID_ICON_SIZES,
     build_library_menu,
@@ -54,30 +62,104 @@ from .ios_shortcuts import (
     get_shortcut_recipes,
     remote_hub,
 )
-from .models import DictationEvent, DictationSettings, Language, ParseOptions, ProviderName, QuestionSelection
+from .models import (
+    DictationEvent,
+    DictationSettings,
+    DictationTimeline,
+    Language,
+    ParseOptions,
+    ProviderName,
+    QuestionSelection,
+)
 from .parser import parse_document
 from .questions import format_question_label, group_blocks_into_questions, parse_question_expression_detailed
 from .samples import ENGLISH_SAMPLE_QA, MULTI_QUESTION_SET_SAMPLE, NEPALI_SAMPLE_QA, SHORT_BILINGUAL_DEMO
-from .storage import delete_note, get_note, init_db, list_notes, update_note_progress, upsert_note
+from .storage import (
+    add_category,
+    compute_note_generation_signature,
+    delete_category,
+    delete_note,
+    duplicate_note,
+    export_library_backup,
+    get_monthly_provider_usage,
+    get_note,
+    init_db,
+    list_categories,
+    list_notes,
+    reorder_notes,
+    restore_library_backup,
+    save_note_generation,
+    update_note_meta,
+    update_note_progress,
+    update_note_settings,
+    update_note_study_progress,
+    upsert_note,
+)
 from .synthesizer import (
     export_timeline_to_mp3,
+    format_text_for_spelling,
+    get_event_cached_clip_path,
+    get_storage_stats,
+    prune_clip_cache,
+    safe_concurrency_for_provider,
     synthesize_event_audio,
     synthesize_event_audio_meta,
     synthesize_span_cached,
 )
 from .timeline import build_timeline_from_text, compute_event_audio_key
 
+logger = logging.getLogger("studywhisper")
+
 WEB_DIR = ROOT_DIR / "web"
 
-# In-memory background export job tracker & strong task references
+# In-memory background export job tracker, cancellation flags & strong task references
 EXPORT_JOBS: dict[str, dict[str, Any]] = {}
 ACTIVE_EXPORT_TASKS: set[asyncio.Task[Any]] = set()
+ACTIVE_EXPORT_TASKS_BY_ID: dict[str, asyncio.Task[Any]] = {}
+EXPORT_CANCEL_EVENTS: dict[str, asyncio.Event] = {}
+
+# In-memory background note-generation job tracker, tasks & cancellation flags
+GENERATE_JOBS: dict[str, dict[str, Any]] = {}
+ACTIVE_GENERATE_TASKS: dict[str, asyncio.Task[Any]] = {}
+GENERATE_CANCEL_EVENTS: dict[str, asyncio.Event] = {}
+
+# Seed Phase 15 Sprint A study telemetry fields on remote_hub state
+remote_hub._state.setdefault("remaining_sec", None)
+remote_hub._state.setdefault("completed_count", 0)
+remote_hub._state.setdefault("flagged_count", 0)
+
+
+def _build_allowed_cors_origins() -> list[str]:
+    """Build explicit CORS allowlist from configured public base URL if present."""
+    origins: list[str] = []
+    try:
+        pub = (load_credentials().public_base_url or "").strip()
+        if pub:
+            parsed = urlparse(pub if "://" in pub else f"https://{pub}")
+            if parsed.scheme and parsed.netloc:
+                origins.append(f"{parsed.scheme}://{parsed.netloc}")
+    except Exception:
+        pass
+    return origins
+
+
+_LOCAL_LAN_ORIGIN_REGEX = (
+    r"^https?://(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|"
+    r"10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)(:\d+)?$"
+)
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     ensure_data_dirs()
     init_db()
+    creds = load_credentials()
+    if is_public_unprotected(creds.public_base_url):
+        logger.warning(
+            "SECURITY WARNING: StudyWhisper public_base_url (%s) is set without STUDYWHISPER_PIN! "
+            "Set STUDYWHISPER_PIN before exposing this server publicly or storing cloud TTS API keys.",
+            creds.public_base_url,
+        )
     yield
 
 
@@ -121,7 +203,8 @@ app.add_middleware(GZipMiddleware, minimum_size=500)
 app.add_middleware(AuthMiddleware)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_build_allowed_cors_origins(),
+    allow_origin_regex=_LOCAL_LAN_ORIGIN_REGEX,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -139,6 +222,10 @@ def get_lan_ip() -> str:
 
 
 # ── Request Models ───────────────────────────────────────────────────────────
+
+
+class PruneCacheRequest(BaseModel):
+    max_mb: Optional[float] = Field(default=None, ge=0.0, le=50000.0)
 
 
 class TimelineRequest(BaseModel):
@@ -193,17 +280,73 @@ class TestVoiceRequest(BaseModel):
     rate: float = 0.90
 
 
+class GlossaryUpdateRequest(BaseModel):
+    use_defaults: Optional[bool] = None
+    custom: dict[str, str] = Field(default_factory=dict)
+
+
+class SpellAudioRequest(BaseModel):
+    text: str
+    language: Language = "en"
+    settings: DictationSettings = Field(default_factory=DictationSettings)
+
+
 class SaveNoteRequest(BaseModel):
     id: Optional[str] = None
     title: str
-    raw_text: str
+    raw_text: str = ""
     language: str = "en"
-    settings: dict[str, Any] = Field(default_factory=dict)
+    settings: Optional[dict[str, Any]] = None
     last_event_index: int = 0
+    category: Optional[str] = None
+    color: Optional[str] = None
+    pinned: Optional[bool] = None
+
+
+class UpdateNoteMetaRequest(BaseModel):
+    category: Optional[str] = None
+    color: Optional[str] = None
+    pinned: Optional[bool] = None
+    archived: Optional[bool] = None
+
+
+class ReorderNoteItem(BaseModel):
+    id: str
+    pinned: bool = False
+    sort_order: int = 0
+
+
+class ReorderNotesRequest(BaseModel):
+    items: list[ReorderNoteItem] = Field(default_factory=list)
+
+
+class AddCategoryRequest(BaseModel):
+    name: str
+
+
+class UpdateNoteSettingsRequest(BaseModel):
+    settings: dict[str, Any] = Field(default_factory=dict)
+
+
+class GenerateNoteRequest(BaseModel):
+    settings: Optional[dict[str, Any]] = None
+    prewarm_audio: bool = True
+    only_if_cached: bool = False
+
+
+class ImportSampleRequest(BaseModel):
+    title: Optional[str] = None
 
 
 class ProgressUpdateRequest(BaseModel):
     last_event_index: int
+
+
+class StudyProgressUpdateRequest(BaseModel):
+    last_event_index: Optional[int] = None
+    last_question_id: Optional[str] = None
+    completed_question_ids: Optional[list[str]] = None
+    flagged_question_ids: Optional[list[str]] = None
 
 
 class NetworkConfigUpdateRequest(BaseModel):
@@ -222,6 +365,9 @@ class RemoteStateUpdateRequest(BaseModel):
     total_events: Optional[int] = None
     writing_speed: Optional[float] = None
     advance_mode: Optional[str] = None
+    remaining_sec: Optional[float] = None
+    completed_count: Optional[int] = None
+    flagged_count: Optional[int] = None
 
 
 class RemoteCommandRequest(BaseModel):
@@ -299,6 +445,7 @@ async def health(request: Request) -> dict[str, Any]:
         "public_base_url": net["public_base_url"],
         "phone_url": net["effective_phone_url"],
         "auth_enabled": is_auth_enabled(),
+        "public_unprotected_warning": is_public_unprotected(net["public_base_url"]),
     }
 
 
@@ -354,9 +501,9 @@ async def auth_login(req: LoginRequest, request: Request) -> JSONResponse:
 
 
 @app.post("/api/auth/logout")
-async def auth_logout() -> JSONResponse:
+async def auth_logout(request: Request) -> JSONResponse:
     resp = JSONResponse({"ok": True})
-    clear_session_cookie(resp)
+    clear_session_cookie(resp, request)
     return resp
 
 
@@ -390,36 +537,38 @@ async def network_qr(request: Request) -> Response:
     return Response(content=buf.getvalue(), media_type="image/png")
 
 
+_BUILTIN_SAMPLES: list[dict[str, str]] = [
+    {
+        "id": "nepali_marketing",
+        "title": "Nepali Q&A · व्यक्तिगत विक्रय (Personal Selling)",
+        "language": "ne",
+        "text": NEPALI_SAMPLE_QA,
+    },
+    {
+        "id": "english_mis",
+        "title": "English Q&A · Marketing Information System (MIS)",
+        "language": "en",
+        "text": ENGLISH_SAMPLE_QA,
+    },
+    {
+        "id": "short_bilingual",
+        "title": "Quick Bilingual Test (EN + NE · ~1 min)",
+        "language": "ne",
+        "text": SHORT_BILINGUAL_DEMO,
+    },
+    {
+        "id": "multi_question_set",
+        "title": "Full 15-Question Exam Set (Q1–Q15 · Start & Jump Demo)",
+        "language": "en",
+        "text": MULTI_QUESTION_SET_SAMPLE,
+    },
+]
+_BUILTIN_SAMPLES_BY_ID: dict[str, dict[str, str]] = {s["id"]: s for s in _BUILTIN_SAMPLES}
+
+
 @app.get("/api/samples")
 async def get_samples() -> dict[str, Any]:
-    return {
-        "samples": [
-            {
-                "id": "nepali_marketing",
-                "title": "Nepali Q&A · व्यक्तिगत विक्रय (Personal Selling)",
-                "language": "ne",
-                "text": NEPALI_SAMPLE_QA,
-            },
-            {
-                "id": "english_mis",
-                "title": "English Q&A · Marketing Information System (MIS)",
-                "language": "en",
-                "text": ENGLISH_SAMPLE_QA,
-            },
-            {
-                "id": "short_bilingual",
-                "title": "Quick Bilingual Test (EN + NE · ~1 min)",
-                "language": "ne",
-                "text": SHORT_BILINGUAL_DEMO,
-            },
-            {
-                "id": "multi_question_set",
-                "title": "Full 15-Question Exam Set (Q1–Q15 · Start & Jump Demo)",
-                "language": "en",
-                "text": MULTI_QUESTION_SET_SAMPLE,
-            },
-        ]
-    }
+    return {"samples": _BUILTIN_SAMPLES}
 
 
 @app.get("/api/voices")
@@ -434,6 +583,64 @@ async def get_voices() -> dict[str, Any]:
 async def update_credentials(req: CredentialsUpdateRequest) -> dict[str, Any]:
     save_credentials(req.model_dump(exclude_none=True))
     return {"ok": True, "providers": get_public_provider_status()}
+
+
+@app.get("/api/settings/glossary")
+async def api_get_glossary() -> dict[str, Any]:
+    """Return built-in academic & user custom pronunciation glossary."""
+    return load_glossary()
+
+
+@app.post("/api/settings/glossary")
+async def api_save_glossary(req: GlossaryUpdateRequest) -> dict[str, Any]:
+    """Save user custom pronunciation glossary and built-in defaults toggle."""
+    return save_glossary(req.custom, use_defaults=req.use_defaults)
+
+
+@app.get("/api/providers/usage")
+async def api_provider_usage(month: Optional[str] = Query(default=None)) -> dict[str, Any]:
+    """Return monthly TTS character/clip/failover telemetry + Edge failover circuit status."""
+    usage = get_monthly_provider_usage(month_key=month)
+    return {
+        **usage,
+        "edge_circuit": get_failover_circuit_status(),
+    }
+
+
+@app.post("/api/providers/reset-failover")
+async def api_reset_failover_circuit() -> dict[str, Any]:
+    """Manually reset the Edge TTS auto-failover cooldown circuit."""
+    return {
+        "ok": True,
+        "edge_circuit": reset_failover_circuit(),
+    }
+
+
+@app.post("/api/audio/spell")
+async def api_spell_audio(req: SpellAudioRequest) -> FileResponse:
+    """Spell out a word, acronym, or short dictated phrase letter-by-letter into a cached MP3."""
+    spell_text, spell_lang = format_text_for_spelling(req.text, language=req.language)
+    if not spell_text:
+        raise HTTPException(status_code=400, detail="No speakable word found to spell.")
+    try:
+        mp3_path = await synthesize_span_cached(
+            text=spell_text,
+            lang=spell_lang,
+            settings=req.settings,
+            rate_scale=0.82,
+            volume_db=0.0,
+            is_cue=False,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Spelling synthesis failed: {exc}") from exc
+    return FileResponse(
+        str(mp3_path),
+        media_type="audio/mpeg",
+        headers={
+            "X-StudyWhisper-Spell-Text": quote(spell_text[:200]),
+            "Cache-Control": "private, max-age=31536000, immutable",
+        },
+    )
 
 
 @app.post("/api/settings/test-voice")
@@ -505,7 +712,7 @@ async def detect_questions(req: DetectQuestionsRequest) -> dict[str, Any]:
         "total_questions": len(questions),
         "questions": [q.model_dump() for q in questions],
         "matched_question_ids": [q.question_id for q in matched],
-        "matched_labels": [format_question_label(q.language, q.number_label) for q in matched],
+        "matched_labels": [q.display_label or format_question_label(q.language, q.number_label) for q in matched],
         "invalid_tokens": invalid_tokens,
     }
 
@@ -516,6 +723,29 @@ async def create_timeline(req: TimelineRequest) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="Please paste your Q&A text first.")
     tl = build_timeline_from_text(req.text, req.settings)
     return tl.model_dump()
+
+
+@app.post("/api/estimate")
+async def estimate_timeline_duration(req: TimelineRequest) -> dict[str, Any]:
+    """Fast lightweight duration estimator (~100B response) for instant settings/script time previews."""
+    if not req.text.strip():
+        return {
+            "estimated_total_sec": 0.0,
+            "estimated_writing_pause_sec": 0.0,
+            "question_count": 0,
+            "active_question_count": 0,
+            "chunk_count": 0,
+            "event_count": 0,
+        }
+    tl = build_timeline_from_text(req.text, req.settings)
+    return {
+        "estimated_total_sec": tl.estimated_total_sec,
+        "estimated_writing_pause_sec": tl.estimated_writing_pause_sec,
+        "question_count": len(tl.all_questions),
+        "active_question_count": len(tl.active_questions),
+        "chunk_count": tl.chunk_count,
+        "event_count": len(tl.events),
+    }
 
 
 @app.post("/api/audio/event")
@@ -561,7 +791,7 @@ async def prepare_offline_pack(req: PreparePackRequest) -> dict[str, Any]:
             seen_keys.add(key)
             unique_events.append((key, ev))
 
-    sem = asyncio.Semaphore(6)
+    sem = asyncio.Semaphore(safe_concurrency_for_provider(req.settings.provider))
     results_by_key: dict[str, dict[str, Any]] = {}
 
     async def _worker(key: str, ev: DictationEvent) -> None:
@@ -626,22 +856,72 @@ def _safe_filename(title: str) -> str:
     return f"{slug}_{stamp}.mp3"
 
 
+def _prune_old_export_jobs(max_keep: int = 50) -> None:
+    """Keep in-memory EXPORT_JOBS bounded by dropping oldest finished jobs."""
+    if len(EXPORT_JOBS) <= max_keep:
+        return
+    finished_ids = [
+        jid for jid, info in EXPORT_JOBS.items() if info.get("status") != "running"
+    ]
+    for jid in finished_ids[: max(0, len(EXPORT_JOBS) - max_keep)]:
+        EXPORT_JOBS.pop(jid, None)
+
+
+def _schedule_background_cache_prune_if_needed() -> None:
+    """Auto-prune LRU clip cache asynchronously when disk usage exceeds MAX_CLIP_CACHE_MB."""
+    async def _maybe_prune() -> None:
+        try:
+            stats = await asyncio.to_thread(get_storage_stats)
+            cap_bytes = int(MAX_CLIP_CACHE_MB) * 1024 * 1024
+            if stats["clip_bytes"] > cap_bytes:
+                await asyncio.to_thread(prune_clip_cache)
+        except Exception:
+            pass
+
+    try:
+        asyncio.create_task(_maybe_prune())
+    except RuntimeError:
+        pass
+
+
+@app.get("/api/storage/stats")
+async def api_storage_stats() -> dict[str, Any]:
+    """Return disk usage stats for cached voice clips, exported MP3s, and SQLite library DB."""
+    return await asyncio.to_thread(get_storage_stats)
+
+
+@app.post("/api/storage/prune-cache")
+async def api_prune_cache(
+    req: Optional[PruneCacheRequest] = Body(default=None),
+) -> dict[str, Any]:
+    """LRU-evict oldest cached voice clips down to `max_mb` (or default cap) and trim old exports."""
+    max_mb = req.max_mb if req is not None else None
+    return await asyncio.to_thread(prune_clip_cache, max_mb)
+
+
 @app.post("/api/export/start")
 async def start_export(req: ExportRequest) -> dict[str, Any]:
     if not req.text.strip():
         raise HTTPException(status_code=400, detail="Cannot export empty notes.")
 
     ensure_data_dirs()
+    _prune_old_export_jobs(max_keep=50)
     tl = build_timeline_from_text(req.text, req.settings)
     job_id = uuid.uuid4().hex[:12]
     filename = _safe_filename(req.title)
     out_path = EXPORTS_DIR / filename
 
+    unique_count = len(_collect_unique_playable_events(tl.events))
+    started_mono = time.monotonic()
+    prior_sec = 0.45 if req.settings.provider == "gemini" else 0.14
+
     EXPORT_JOBS[job_id] = {
         "job_id": job_id,
         "status": "running",
         "done": 0,
-        "total": sum(1 for e in tl.events if e.kind != "pause"),
+        "total": unique_count,
+        "percent": 0,
+        "eta_sec": round(unique_count * prior_sec, 1) if unique_count > 0 else 0.0,
         "message": "Starting export...",
         "filename": filename,
         "download_url": f"/api/export/download/{filename}",
@@ -652,11 +932,33 @@ async def start_export(req: ExportRequest) -> dict[str, Any]:
         "total_question_count": len(tl.all_questions),
     }
 
+    cancel_event = asyncio.Event()
+    EXPORT_CANCEL_EVENTS[job_id] = cancel_event
+
     async def _run_job() -> None:
+        initial_cached: Optional[int] = None
+
         def _progress(cur: int, tot: int, msg: str) -> None:
+            nonlocal initial_cached
+            if cancel_event.is_set() or EXPORT_JOBS[job_id]["status"] == "cancelled":
+                return
+            if initial_cached is None:
+                initial_cached = cur
             EXPORT_JOBS[job_id]["done"] = cur
             EXPORT_JOBS[job_id]["total"] = tot
             EXPORT_JOBS[job_id]["message"] = msg
+            if tot > 0:
+                EXPORT_JOBS[job_id]["percent"] = min(99, int(round((cur / tot) * 100)))
+                rem = max(0, tot - cur)
+                synth_done = max(0, cur - (initial_cached or 0))
+                if rem == 0:
+                    EXPORT_JOBS[job_id]["eta_sec"] = 1.5
+                elif synth_done >= 3:
+                    elapsed = max(0.1, time.monotonic() - started_mono)
+                    rate = max(0.1, synth_done / elapsed)
+                    EXPORT_JOBS[job_id]["eta_sec"] = round((rem / rate) + 1.5, 1)
+                else:
+                    EXPORT_JOBS[job_id]["eta_sec"] = round((rem * prior_sec) + 1.5, 1)
 
         try:
             await export_timeline_to_mp3(
@@ -664,19 +966,53 @@ async def start_export(req: ExportRequest) -> dict[str, Any]:
                 out_path,
                 title=req.title,
                 bitrate=req.bitrate,
-                concurrency=4,
+                concurrency=None,
                 progress_cb=_progress,
+                cancel_event=cancel_event,
             )
+            if cancel_event.is_set() or EXPORT_JOBS[job_id]["status"] == "cancelled":
+                try:
+                    out_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                EXPORT_JOBS[job_id]["status"] = "cancelled"
+                EXPORT_JOBS[job_id]["eta_sec"] = None
+                EXPORT_JOBS[job_id]["message"] = "Export cancelled."
+                return
             EXPORT_JOBS[job_id]["status"] = "completed"
+            EXPORT_JOBS[job_id]["percent"] = 100
+            EXPORT_JOBS[job_id]["eta_sec"] = 0.0
             EXPORT_JOBS[job_id]["size_bytes"] = out_path.stat().st_size if out_path.exists() else 0
             EXPORT_JOBS[job_id]["message"] = "Offline MP3 ready to download!"
+        except asyncio.CancelledError:
+            try:
+                out_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            EXPORT_JOBS[job_id]["status"] = "cancelled"
+            EXPORT_JOBS[job_id]["eta_sec"] = None
+            EXPORT_JOBS[job_id]["message"] = "Export cancelled."
         except Exception as exc:
-            EXPORT_JOBS[job_id]["status"] = "failed"
-            EXPORT_JOBS[job_id]["error"] = str(exc)
-            EXPORT_JOBS[job_id]["message"] = f"Export failed: {exc}"
+            if cancel_event.is_set() or EXPORT_JOBS[job_id]["status"] == "cancelled":
+                try:
+                    out_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                EXPORT_JOBS[job_id]["status"] = "cancelled"
+                EXPORT_JOBS[job_id]["eta_sec"] = None
+                EXPORT_JOBS[job_id]["message"] = "Export cancelled."
+            else:
+                EXPORT_JOBS[job_id]["status"] = "failed"
+                EXPORT_JOBS[job_id]["eta_sec"] = None
+                EXPORT_JOBS[job_id]["error"] = str(exc)
+                EXPORT_JOBS[job_id]["message"] = f"Export failed: {exc}"
+        finally:
+            ACTIVE_EXPORT_TASKS_BY_ID.pop(job_id, None)
+            EXPORT_CANCEL_EVENTS.pop(job_id, None)
 
     task = asyncio.create_task(_run_job())
     ACTIVE_EXPORT_TASKS.add(task)
+    ACTIVE_EXPORT_TASKS_BY_ID[job_id] = task
     task.add_done_callback(ACTIVE_EXPORT_TASKS.discard)
     return EXPORT_JOBS[job_id]
 
@@ -687,6 +1023,29 @@ async def export_status(job_id: str) -> dict[str, Any]:
     if not job:
         raise HTTPException(status_code=404, detail="Export job not found.")
     return job
+
+
+@app.post("/api/export/cancel/{job_id}")
+async def cancel_export(job_id: str) -> dict[str, Any]:
+    """Cancel an in-flight MP3 export job cleanly."""
+    job = EXPORT_JOBS.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Export job not found.")
+    if job.get("status") == "running":
+        ev = EXPORT_CANCEL_EVENTS.get(job_id)
+        if ev:
+            ev.set()
+        job["status"] = "cancelled"
+        job["eta_sec"] = None
+        job["message"] = "Export cancelled."
+        t = ACTIVE_EXPORT_TASKS_BY_ID.get(job_id)
+        if t and not t.done():
+            t.cancel()
+    return {
+        "ok": True,
+        "job_id": job_id,
+        "status": job.get("status", "cancelled"),
+    }
 
 
 @app.get("/api/exports")
@@ -704,6 +1063,22 @@ async def list_exports() -> dict[str, Any]:
             for f in files[:30]
         ]
     }
+
+
+@app.delete("/api/exports/{filename}")
+async def delete_export(filename: str) -> dict[str, Any]:
+    """Safely delete an exported MP3 file from EXPORTS_DIR."""
+    safe = Path(filename).name
+    if safe != filename or ".." in filename or "/" in filename or "\\" in filename or not safe.lower().endswith(".mp3"):
+        raise HTTPException(status_code=404, detail="Exported MP3 not found.")
+    target = EXPORTS_DIR / safe
+    if not target.exists() or not target.is_file():
+        raise HTTPException(status_code=404, detail="Exported MP3 not found.")
+    try:
+        target.unlink()
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to delete export: {exc}") from exc
+    return {"ok": True, "filename": safe}
 
 
 @app.get("/api/export/download/{filename}")
@@ -725,8 +1100,24 @@ async def download_export(filename: str) -> FileResponse:
 
 
 @app.get("/api/library")
-async def api_list_library() -> dict[str, Any]:
-    return {"notes": list_notes()}
+async def api_list_library(slim: Optional[str] = Query(default=None)) -> dict[str, Any]:
+    is_slim = bool(_parse_bool_query(slim))
+    return {"notes": list_notes(slim=is_slim)}
+
+
+@app.get("/api/library/backup")
+async def api_export_library_backup() -> dict[str, Any]:
+    """Export all notes, categories, settings, and study progress as a portable JSON backup."""
+    return export_library_backup()
+
+
+@app.post("/api/library/restore")
+async def api_restore_library_backup(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    """Safely merge-restore notes and categories from a StudyWhisper JSON backup."""
+    try:
+        return restore_library_backup(payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/library/{note_id}")
@@ -737,17 +1128,572 @@ async def api_get_note(note_id: str) -> dict[str, Any]:
     return note
 
 
+_SAMPLE_DEFAULT_META: dict[str, tuple[str, str]] = {
+    "nepali_marketing": ("Nepali", "purple"),
+    "english_mis": ("English", "blue"),
+    "multi_question_set": ("Past Papers", "teal"),
+    "short_bilingual": ("Revision", "yellow"),
+}
+
+
 @app.post("/api/library")
 async def api_save_note(req: SaveNoteRequest) -> dict[str, Any]:
+    settings_to_save = req.settings
+    if settings_to_save is None and not req.id:
+        settings_to_save = DictationSettings().model_dump()
     saved = upsert_note(
         title=req.title.strip() or "Untitled Study Note",
         raw_text=req.raw_text,
         language=req.language,
-        settings=req.settings,
+        settings=settings_to_save,
         note_id=req.id,
         last_event_index=req.last_event_index,
+        category=req.category,
+        color=req.color,
+        pinned=req.pinned,
     )
     return saved
+
+
+@app.post("/api/library/reorder")
+async def api_reorder_notes(req: ReorderNotesRequest) -> dict[str, Any]:
+    """Persist atomic drag-and-drop note order across PINNED and NOTES sections."""
+    notes = reorder_notes([item.model_dump() for item in req.items])
+    return {"ok": True, "notes": notes}
+
+
+@app.post("/api/library/from-sample/{sample_id}")
+async def api_import_sample_note(
+    sample_id: str,
+    req: Optional[ImportSampleRequest] = Body(default=None),
+) -> dict[str, Any]:
+    """Import a built-in sample as a brand-new saved Note with smart category, pastel color & Neerja/Hemkala/3x defaults."""
+    sample = _BUILTIN_SAMPLES_BY_ID.get(sample_id)
+    if not sample:
+        raise HTTPException(status_code=404, detail=f"Unknown sample: {sample_id}")
+    custom_title = (req.title or "").strip() if req else ""
+    default_cat, default_color = _SAMPLE_DEFAULT_META.get(sample_id, ("General", "default"))
+    saved = upsert_note(
+        title=custom_title or sample["title"],
+        raw_text=sample["text"],
+        language=sample["language"],
+        settings=DictationSettings().model_dump(),
+        last_event_index=0,
+        category=default_cat,
+        color=default_color,
+    )
+    return saved
+
+
+@app.patch("/api/library/{note_id}/meta")
+async def api_update_note_meta(
+    note_id: str,
+    req: UpdateNoteMetaRequest,
+) -> dict[str, Any]:
+    """Update a note's category, pastel color, pinned, or archived flag without invalidating its generated script."""
+    updated = update_note_meta(
+        note_id,
+        category=req.category,
+        color=req.color,
+        pinned=req.pinned,
+        archived=req.archived,
+    )
+    if not updated:
+        raise HTTPException(status_code=404, detail="Note not found.")
+    return updated
+
+
+@app.post("/api/library/{note_id}/duplicate")
+async def api_duplicate_note(note_id: str) -> dict[str, Any]:
+    """Duplicate an existing note with fresh progress and '(Copy)' suffix."""
+    cloned = duplicate_note(note_id)
+    if not cloned:
+        raise HTTPException(status_code=404, detail="Note not found.")
+    return cloned
+
+
+@app.patch("/api/library/{note_id}/settings")
+async def api_update_note_settings(
+    note_id: str,
+    req: UpdateNoteSettingsRequest,
+) -> dict[str, Any]:
+    """Validate and save per-note DictationSettings without modifying other notes."""
+    try:
+        normalized = DictationSettings(**req.settings).model_dump()
+    except (ValidationError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid settings: {exc}") from exc
+
+    updated = update_note_settings(note_id, normalized)
+    if not updated:
+        raise HTTPException(status_code=404, detail="Note not found.")
+    return updated
+
+
+def _prepare_note_generation(
+    note_id: str,
+    req: Optional[GenerateNoteRequest],
+    *,
+    persist_settings: bool = True,
+) -> tuple[str, DictationSettings, DictationTimeline, bool, Optional[dict[str, Any]]]:
+    """Validate note + settings and build the complete base DictationTimeline for all questions."""
+    note = get_note(note_id)
+    if not note:
+        raise HTTPException(status_code=404, detail="Note not found.")
+
+    raw_text = (note.get("raw_text") or "").strip()
+    if not raw_text:
+        raise HTTPException(
+            status_code=400,
+            detail="Please add or paste Q&A text into this note before generating.",
+        )
+
+    body = req or GenerateNoteRequest()
+    pending_settings_dict: Optional[dict[str, Any]] = None
+    if body.settings is not None:
+        try:
+            note_settings_dict = DictationSettings(**body.settings).model_dump()
+        except (ValidationError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid settings: {exc}") from exc
+        if persist_settings:
+            update_note_settings(note_id, note_settings_dict)
+        else:
+            pending_settings_dict = note_settings_dict
+    else:
+        note_settings_dict = note.get("settings") or {}
+
+    try:
+        base_settings = DictationSettings(**note_settings_dict)
+    except Exception:
+        base_settings = DictationSettings()
+
+    # Always generate & persist the complete base timeline covering ALL questions in this note
+    full_settings = base_settings.model_copy(
+        update={"question_selection": QuestionSelection(mode="all")}
+    )
+    tl = build_timeline_from_text(raw_text, full_settings)
+    return raw_text, full_settings, tl, body.prewarm_audio, pending_settings_dict
+
+
+def _collect_unique_playable_events(
+    events: list[DictationEvent],
+) -> list[tuple[str, DictationEvent]]:
+    """Deduplicate playable (non-pause) events by audio_key while preserving order."""
+    unique_events: list[tuple[str, DictationEvent]] = []
+    seen_keys: set[str] = set()
+    for ev in events:
+        if ev.kind == "pause":
+            continue
+        key = ev.audio_key or compute_event_audio_key(ev) or ev.id
+        if key not in seen_keys:
+            seen_keys.add(key)
+            unique_events.append((key, ev))
+    return unique_events
+
+
+def _prune_old_generate_jobs(max_keep: int = 80) -> None:
+    """Keep in-memory GENERATE_JOBS bounded by dropping oldest finished jobs."""
+    if len(GENERATE_JOBS) <= max_keep:
+        return
+    finished_ids = [
+        jid for jid, info in GENERATE_JOBS.items() if info.get("status") != "running"
+    ]
+    for jid in finished_ids[: max(0, len(GENERATE_JOBS) - max_keep)]:
+        GENERATE_JOBS.pop(jid, None)
+
+
+def _public_generate_job_snapshot(job: dict[str, Any]) -> dict[str, Any]:
+    """Return a clean public status dict without internal bookkeeping keys."""
+    snap = {k: v for k, v in job.items() if not k.startswith("_")}
+    started_mono = job.get("_started_mono")
+    if snap.get("status") == "running" and isinstance(started_mono, (int, float)):
+        snap["elapsed_sec"] = round(max(0.0, time.monotonic() - started_mono), 2)
+    return snap
+
+
+@app.post("/api/library/{note_id}/generate/start")
+async def api_start_note_generation(
+    note_id: str,
+    req: Optional[GenerateNoteRequest] = Body(default=None),
+) -> dict[str, Any]:
+    """Start an async tracked script & full voice pre-warm generation job with live progress, ETA & cancel."""
+    started_mono = time.monotonic()
+    only_if_cached = bool(req.only_if_cached) if req else False
+    raw_text, full_settings, tl, prewarm_audio, pending_settings = _prepare_note_generation(
+        note_id,
+        req,
+        persist_settings=not only_if_cached,
+    )
+    ensure_data_dirs()
+
+    unique_events = _collect_unique_playable_events(tl.events) if prewarm_audio else []
+    creds = load_credentials()
+
+    cached_hits = 0
+    cached_bytes = 0
+    uncached_events: list[tuple[str, DictationEvent]] = []
+    for key, ev in unique_events:
+        cached_path = get_event_cached_clip_path(ev, full_settings, creds=creds)
+        if cached_path is not None:
+            cached_hits += 1
+            try:
+                cached_bytes += cached_path.stat().st_size
+            except OSError:
+                pass
+        else:
+            uncached_events.append((key, ev))
+
+    total = len(unique_events)
+    remaining = len(uncached_events)
+
+    # Silent cache-only sync (e.g. changing Repeat 3x->2x live in Player): never start slow TTS if uncached
+    if only_if_cached and prewarm_audio and remaining > 0:
+        return {
+            "ok": True,
+            "skipped_uncached": True,
+            "note_id": note_id,
+            "remaining": remaining,
+            "total": total,
+        }
+
+    # Cancel any stale in-flight generation job for the same note so double-clicks never thrash
+    for existing_jid, existing_job in list(GENERATE_JOBS.items()):
+        if existing_job.get("note_id") == note_id and existing_job.get("status") == "running":
+            ev_flag = GENERATE_CANCEL_EVENTS.get(existing_jid)
+            if ev_flag:
+                ev_flag.set()
+            old_task = ACTIVE_GENERATE_TASKS.get(existing_jid)
+            if old_task and not old_task.done():
+                old_task.cancel()
+            existing_job["status"] = "cancelled"
+            existing_job["phase"] = "cancelled"
+            existing_job["eta_sec"] = None
+            existing_job["message"] = "Superseded by newer generation request."
+
+    question_count = len(tl.all_questions)
+    chunk_count = tl.chunk_count
+    estimated_sec = tl.estimated_total_sec
+    job_id = f"gen_{uuid.uuid4().hex[:12]}"
+    _prune_old_generate_jobs()
+
+    # Fast-complete immediately when prewarm_audio is disabled or 100% of clips are already cached on disk!
+    if not prewarm_audio or remaining == 0:
+        if pending_settings is not None:
+            update_note_settings(note_id, pending_settings)
+        tl_dict = tl.model_dump()
+        sig = compute_note_generation_signature(raw_text, full_settings.model_dump())
+        saved = save_note_generation(
+            note_id=note_id,
+            timeline_dict=tl_dict,
+            signature=sig,
+            question_count=question_count,
+            chunk_count=chunk_count,
+            estimated_sec=estimated_sec,
+        )
+        if not saved:
+            raise HTTPException(status_code=404, detail="Note not found.")
+        note_summary = {k: v for k, v in saved.items() if k != "generated_timeline"}
+        elapsed = round(max(0.0, time.monotonic() - started_mono), 2)
+        msg = (
+            f"All {cached_hits} voice clips ready from cache!"
+            if prewarm_audio and cached_hits > 0
+            else f"Script ready — {question_count} Qs detected"
+        )
+        job_data: dict[str, Any] = {
+            "job_id": job_id,
+            "note_id": note_id,
+            "status": "completed",
+            "phase": "completed",
+            "done": total,
+            "total": total,
+            "cached_hits": cached_hits,
+            "synthesized": 0,
+            "total_bytes": cached_bytes,
+            "percent": 100,
+            "elapsed_sec": elapsed,
+            "eta_sec": 0.0,
+            "clips_per_sec": 0.0,
+            "question_count": question_count,
+            "chunk_count": chunk_count,
+            "estimated_sec": estimated_sec,
+            "message": msg,
+            "error": None,
+            "note": note_summary,
+            "timeline": tl_dict,
+            "_started_mono": started_mono,
+        }
+        GENERATE_JOBS[job_id] = job_data
+        return {"ok": True, **_public_generate_job_snapshot(job_data)}
+
+    prior_sec_per_clip = 0.45 if full_settings.provider == "gemini" else 0.14
+    init_percent = min(99, int(round((cached_hits / total) * 100))) if total > 0 else 0
+    init_eta = round(remaining * prior_sec_per_clip, 1)
+
+    job_state: dict[str, Any] = {
+        "job_id": job_id,
+        "note_id": note_id,
+        "status": "running",
+        "phase": "synthesizing",
+        "done": cached_hits,
+        "total": total,
+        "cached_hits": cached_hits,
+        "synthesized": 0,
+        "total_bytes": cached_bytes,
+        "percent": init_percent,
+        "elapsed_sec": round(max(0.0, time.monotonic() - started_mono), 2),
+        "eta_sec": init_eta,
+        "clips_per_sec": 0.0,
+        "question_count": question_count,
+        "chunk_count": chunk_count,
+        "estimated_sec": estimated_sec,
+        "message": (
+            f"Pre-warming voice clips ({cached_hits}/{total} cached)..."
+            if cached_hits > 0
+            else f"Synthesizing {total} unique voice clips..."
+        ),
+        "error": None,
+        "note": None,
+        "timeline": None,
+        "_started_mono": started_mono,
+    }
+    GENERATE_JOBS[job_id] = job_state
+
+    cancel_event = asyncio.Event()
+    GENERATE_CANCEL_EVENTS[job_id] = cancel_event
+
+    async def _run_generate_job() -> None:
+        done = cached_hits
+        synthesized = 0
+        total_bytes = cached_bytes
+        synth_started = time.monotonic()
+        recent_times: deque[float] = deque(maxlen=24)
+        smoothed_rate: Optional[float] = None
+        sem = asyncio.Semaphore(safe_concurrency_for_provider(full_settings.provider))
+
+        async def _worker(_key: str, ev: DictationEvent) -> None:
+            nonlocal done, synthesized, total_bytes, smoothed_rate
+            if cancel_event.is_set():
+                return
+            async with sem:
+                if cancel_event.is_set():
+                    return
+                mp3_path, _, _ = await synthesize_event_audio_meta(ev, full_settings, creds=creds)
+                if cancel_event.is_set():
+                    return
+                if mp3_path and mp3_path.exists():
+                    try:
+                        total_bytes += mp3_path.stat().st_size
+                    except OSError:
+                        pass
+                done += 1
+                synthesized += 1
+                now = time.monotonic()
+                recent_times.append(now)
+                rem = max(0, total - done)
+                synth_elapsed = max(0.05, now - synth_started)
+
+                if synthesized < 3:
+                    rate_out = round(synthesized / max(0.25, synth_elapsed), 2)
+                    eta_out = round(rem * prior_sec_per_clip, 1) if rem > 0 else 0.0
+                else:
+                    overall_rate = synthesized / synth_elapsed
+                    if len(recent_times) >= 4 and (recent_times[-1] - recent_times[0]) > 0.15:
+                        win_rate = (len(recent_times) - 1) / (recent_times[-1] - recent_times[0])
+                        blended = 0.65 * win_rate + 0.35 * overall_rate
+                    else:
+                        blended = overall_rate
+                    blended = max(0.05, blended)
+                    smoothed_rate = (
+                        blended
+                        if smoothed_rate is None
+                        else (0.35 * blended + 0.65 * smoothed_rate)
+                    )
+                    rate_out = round(smoothed_rate, 2)
+                    eta_out = round(rem / smoothed_rate, 1) if rem > 0 else 0.0
+
+                job_state["done"] = done
+                job_state["synthesized"] = synthesized
+                job_state["total_bytes"] = total_bytes
+                job_state["percent"] = min(99, int(round((done / total) * 100))) if total > 0 else 99
+                job_state["elapsed_sec"] = round(max(0.0, now - started_mono), 2)
+                job_state["eta_sec"] = eta_out
+                job_state["clips_per_sec"] = rate_out
+                job_state["message"] = f"Synthesizing voice clips ({done} / {total})..."
+
+        worker_tasks = [asyncio.create_task(_worker(k, ev)) for k, ev in uncached_events]
+        try:
+            await asyncio.gather(*worker_tasks)
+            if cancel_event.is_set() or job_state.get("status") == "cancelled":
+                job_state["status"] = "cancelled"
+                job_state["phase"] = "cancelled"
+                job_state["eta_sec"] = None
+                job_state["message"] = "Generation cancelled — completed clips stay cached."
+                return
+
+            job_state["phase"] = "saving"
+            job_state["message"] = "Saving generated script to library..."
+            tl_dict = tl.model_dump()
+            sig = compute_note_generation_signature(raw_text, full_settings.model_dump())
+            saved = save_note_generation(
+                note_id=note_id,
+                timeline_dict=tl_dict,
+                signature=sig,
+                question_count=question_count,
+                chunk_count=chunk_count,
+                estimated_sec=estimated_sec,
+            )
+            if not saved:
+                raise RuntimeError("Note was deleted while generating.")
+
+            note_summary = {k: v for k, v in saved.items() if k != "generated_timeline"}
+            job_state["status"] = "completed"
+            job_state["phase"] = "completed"
+            job_state["done"] = total
+            job_state["percent"] = 100
+            job_state["elapsed_sec"] = round(max(0.0, time.monotonic() - started_mono), 2)
+            job_state["eta_sec"] = 0.0
+            job_state["total_bytes"] = total_bytes
+            job_state["note"] = note_summary
+            job_state["timeline"] = tl_dict
+            job_state["message"] = f"Script & voice ready — {question_count} Qs · {total} clips"
+            _schedule_background_cache_prune_if_needed()
+        except asyncio.CancelledError:
+            for t in worker_tasks:
+                if not t.done():
+                    t.cancel()
+            await asyncio.gather(*worker_tasks, return_exceptions=True)
+            job_state["status"] = "cancelled"
+            job_state["phase"] = "cancelled"
+            job_state["eta_sec"] = None
+            job_state["elapsed_sec"] = round(max(0.0, time.monotonic() - started_mono), 2)
+            job_state["message"] = "Generation cancelled — completed clips stay cached."
+        except Exception as exc:
+            for t in worker_tasks:
+                if not t.done():
+                    t.cancel()
+            await asyncio.gather(*worker_tasks, return_exceptions=True)
+            if cancel_event.is_set() or job_state.get("status") == "cancelled":
+                job_state["status"] = "cancelled"
+                job_state["phase"] = "cancelled"
+                job_state["eta_sec"] = None
+                job_state["message"] = "Generation cancelled — completed clips stay cached."
+            else:
+                job_state["status"] = "failed"
+                job_state["phase"] = "failed"
+                job_state["eta_sec"] = None
+                job_state["elapsed_sec"] = round(max(0.0, time.monotonic() - started_mono), 2)
+                job_state["error"] = str(exc)
+                job_state["message"] = f"Voice generation failed: {exc}"
+        finally:
+            ACTIVE_GENERATE_TASKS.pop(job_id, None)
+            GENERATE_CANCEL_EVENTS.pop(job_id, None)
+
+    task = asyncio.create_task(_run_generate_job())
+    ACTIVE_GENERATE_TASKS[job_id] = task
+    return {"ok": True, **_public_generate_job_snapshot(job_state)}
+
+
+@app.get("/api/generate/status/{job_id}")
+async def api_generate_status(job_id: str) -> dict[str, Any]:
+    """Return live progress, honest ETA, and (upon completion) note + timeline for a generation job."""
+    job = GENERATE_JOBS.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Generation job not found.")
+    return _public_generate_job_snapshot(job)
+
+
+@app.post("/api/generate/cancel/{job_id}")
+async def api_cancel_generate_job(job_id: str) -> dict[str, Any]:
+    """Cancel an in-flight generation job cleanly while keeping already-synthesized clips cached on disk."""
+    job = GENERATE_JOBS.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Generation job not found.")
+
+    if job.get("status") == "running":
+        cancel_ev = GENERATE_CANCEL_EVENTS.get(job_id)
+        if cancel_ev:
+            cancel_ev.set()
+        job["status"] = "cancelled"
+        job["phase"] = "cancelled"
+        job["eta_sec"] = None
+        job["message"] = "Generation cancelled — completed clips stay cached."
+        task = ACTIVE_GENERATE_TASKS.get(job_id)
+        if task and not task.done():
+            task.cancel()
+
+    return {
+        "ok": True,
+        "job_id": job_id,
+        "status": job.get("status", "cancelled"),
+        "done": job.get("done", 0),
+        "total": job.get("total", 0),
+    }
+
+
+@app.post("/api/library/{note_id}/generate")
+async def api_generate_note_script(
+    note_id: str,
+    req: Optional[GenerateNoteRequest] = Body(default=None),
+) -> dict[str, Any]:
+    """Generate and persist a note's full dictation script and optionally pre-warm unique voice clips."""
+    raw_text, full_settings, tl, prewarm_audio, _ = _prepare_note_generation(note_id, req)
+
+    prewarmed_clips = 0
+    total_bytes = 0
+    if prewarm_audio:
+        unique_events = _collect_unique_playable_events(tl.events)
+        creds = load_credentials()
+        sizes_by_key: dict[str, int] = {}
+        uncached_events: list[tuple[str, DictationEvent]] = []
+
+        for key, ev in unique_events:
+            cached_path = get_event_cached_clip_path(ev, full_settings, creds=creds)
+            if cached_path is not None:
+                try:
+                    sizes_by_key[key] = cached_path.stat().st_size
+                except OSError:
+                    sizes_by_key[key] = 0
+            else:
+                uncached_events.append((key, ev))
+
+        sem = asyncio.Semaphore(safe_concurrency_for_provider(full_settings.provider))
+
+        async def _prewarm_worker(key: str, ev: DictationEvent) -> None:
+            async with sem:
+                mp3_path, _, _ = await synthesize_event_audio_meta(ev, full_settings, creds=creds)
+                if mp3_path and mp3_path.exists():
+                    sizes_by_key[key] = mp3_path.stat().st_size
+
+        try:
+            if uncached_events:
+                await asyncio.gather(*(_prewarm_worker(k, ev) for k, ev in uncached_events))
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Voice pre-warming failed: {exc}") from exc
+
+        prewarmed_clips = len(sizes_by_key)
+        total_bytes = sum(sizes_by_key.values())
+
+    tl_dict = tl.model_dump()
+    sig = compute_note_generation_signature(raw_text, full_settings.model_dump())
+    saved = save_note_generation(
+        note_id=note_id,
+        timeline_dict=tl_dict,
+        signature=sig,
+        question_count=len(tl.all_questions),
+        chunk_count=tl.chunk_count,
+        estimated_sec=tl.estimated_total_sec,
+    )
+    if not saved:
+        raise HTTPException(status_code=404, detail="Note not found.")
+
+    # Avoid duplicating the large generated_timeline blob inside both `note` and `timeline`
+    note_summary = {k: v for k, v in saved.items() if k != "generated_timeline"}
+    return {
+        "ok": True,
+        "note": note_summary,
+        "timeline": tl_dict,
+        "prewarmed_clips": prewarmed_clips,
+        "total_bytes": total_bytes,
+    }
 
 
 @app.patch("/api/library/{note_id}/progress")
@@ -758,12 +1704,56 @@ async def api_update_progress(note_id: str, req: ProgressUpdateRequest) -> dict[
     return {"ok": True}
 
 
+@app.patch("/api/library/{note_id}/study-progress")
+async def api_update_study_progress(
+    note_id: str,
+    req: StudyProgressUpdateRequest,
+) -> dict[str, Any]:
+    """Persist per-question completed/flagged lists and resume cursor without invalidating script_status."""
+    updated = update_note_study_progress(
+        note_id,
+        last_event_index=req.last_event_index,
+        last_question_id=req.last_question_id,
+        completed_question_ids=req.completed_question_ids,
+        flagged_question_ids=req.flagged_question_ids,
+    )
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Note not found.")
+    return {"ok": True, **updated}
+
+
 @app.delete("/api/library/{note_id}")
 async def api_delete_note(note_id: str) -> dict[str, Any]:
     ok = delete_note(note_id)
     if not ok:
         raise HTTPException(status_code=404, detail="Note not found.")
     return {"ok": True}
+
+
+# ── Note Categories Endpoints ────────────────────────────────────────────────
+
+
+@app.get("/api/categories")
+async def api_list_categories() -> dict[str, Any]:
+    return {"categories": list_categories()}
+
+
+@app.post("/api/categories")
+async def api_add_category(req: AddCategoryRequest) -> dict[str, Any]:
+    try:
+        cats = add_category(req.name)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, "categories": cats}
+
+
+@app.delete("/api/categories/{name}")
+async def api_delete_category(name: str) -> dict[str, Any]:
+    try:
+        cats = delete_category(name)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, "categories": cats}
 
 
 # ── Live Remote Control (SSE + REST for Apple Shortcuts) ─────────────────────
@@ -1058,7 +2048,7 @@ async def ios_export_mp3(req: IosExportMp3Request) -> FileResponse:
             out_path,
             title=export_title,
             bitrate=req.bitrate,
-            concurrency=4,
+            concurrency=None,
         )
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"MP3 export failed: {exc}") from exc
@@ -1078,12 +2068,13 @@ async def ios_export_mp3(req: IosExportMp3Request) -> FileResponse:
 
 
 @app.get("/apple-touch-icon.png")
+@app.get("/apple-touch-icon-precomposed.png")
 async def apple_touch_icon() -> FileResponse:
     icon_path = get_pwa_icon_png(180)
     return FileResponse(
         str(icon_path),
         media_type="image/png",
-        headers={"Cache-Control": "public, max-age=86400"},
+        headers={"Cache-Control": "public, max-age=3600, must-revalidate"},
     )
 
 
@@ -1095,7 +2086,7 @@ async def pwa_icon(size: int) -> FileResponse:
     return FileResponse(
         str(icon_path),
         media_type="image/png",
-        headers={"Cache-Control": "public, max-age=86400"},
+        headers={"Cache-Control": "public, max-age=3600, must-revalidate"},
     )
 
 
@@ -1109,12 +2100,26 @@ async def service_worker() -> FileResponse:
         media_type="application/javascript",
         headers={
             "Service-Worker-Allowed": "/",
-            "Cache-Control": "no-cache",
+            "Cache-Control": "no-cache, must-revalidate",
         },
     )
 
 
+class ImmutableStaticFiles(StaticFiles):
+    """StaticFiles mount serving Vite content-hashed chunks with 1-year immutable caching."""
+
+    async def get_response(self, path: str, scope: Any) -> Response:
+        response = await super().get_response(path, scope)
+        if response.status_code == 200:
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        return response
+
+
 WEB_DIR.mkdir(parents=True, exist_ok=True)
+ASSETS_DIR = WEB_DIR / "assets"
+ASSETS_DIR.mkdir(parents=True, exist_ok=True)
+app.mount("/static/assets", ImmutableStaticFiles(directory=str(ASSETS_DIR)), name="static_assets")
+app.mount("/assets", ImmutableStaticFiles(directory=str(ASSETS_DIR)), name="assets")
 app.mount("/static", StaticFiles(directory=str(WEB_DIR)), name="static")
 
 
@@ -1123,7 +2128,10 @@ async def index(request: Request) -> FileResponse:
     index_file = WEB_DIR / "index.html"
     if not index_file.exists():
         raise HTTPException(status_code=404, detail="Web UI not yet built.")
-    resp = FileResponse(str(index_file))
+    resp = FileResponse(
+        str(index_file),
+        headers={"Cache-Control": "no-cache, must-revalidate"},
+    )
     if is_auth_enabled() and verify_shortcut_token(request.query_params.get("token")):
         set_session_cookie(resp, request)
     return resp

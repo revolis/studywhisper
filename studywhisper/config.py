@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 from pydantic import BaseModel
 
@@ -18,6 +18,33 @@ ICONS_DIR = CACHE_DIR / "icons"
 EXPORTS_DIR = DATA_DIR / "exports"
 CONFIG_FILE = DATA_DIR / "config.json"
 DB_FILE = DATA_DIR / "library.db"
+
+
+def _env_int(name: str, default: int, minimum: int = 1) -> int:
+    try:
+        return max(minimum, int(os.getenv(name, str(default)).strip()))
+    except Exception:
+        return default
+
+
+MAX_CLIP_CACHE_MB = _env_int("STUDYWHISPER_MAX_CACHE_MB", 500, minimum=10)
+MAX_EXPORTS_KEEP = _env_int("STUDYWHISPER_MAX_EXPORTS_KEEP", 25, minimum=1)
+
+# Built-in EN/NE academic pronunciation glossary applied at TTS time only (never alters displayed text)
+DEFAULT_PRONUNCIATION_GLOSSARY: dict[str, str] = {
+    "MkIS": "M K I S",
+    "WACC": "W A C C",
+    "NPV": "N P V",
+    "IRR": "I R R",
+    "CAPM": "C A P M",
+    "NEPSE": "Nep-say",
+    "IMC": "I M C",
+    "MIS": "M I S",
+    "GDP": "G D P",
+    "Rs.": "Rupees",
+    "रू.": "रुपैयाँ",
+    "रु.": "रुपैयाँ",
+}
 
 
 def ensure_data_dirs() -> None:
@@ -73,9 +100,22 @@ def resolve_phone_base_url(lan_ip: str, port: int) -> str:
     return f"http://{lan_ip}:{port}"
 
 
-def save_credentials(updates: dict[str, str]) -> ProviderCredentials:
-    """Persist non-masked credential updates locally to data/config.json."""
+def _read_raw_config_dict() -> dict[str, Any]:
     ensure_data_dirs()
+    if CONFIG_FILE.exists():
+        try:
+            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            pass
+    return {}
+
+
+def save_credentials(updates: dict[str, str]) -> ProviderCredentials:
+    """Persist non-masked credential updates locally to data/config.json without clobbering extra keys (e.g. glossary)."""
+    ensure_data_dirs()
+    raw_disk = _read_raw_config_dict()
     current = load_credentials().model_dump()
     for key in current:
         if key in updates and updates[key] is not None:
@@ -86,8 +126,66 @@ def save_credentials(updates: dict[str, str]) -> ProviderCredentials:
             if key == "public_base_url":
                 val = val.rstrip("/")
             current[key] = val
-    CONFIG_FILE.write_text(json.dumps(current, indent=2), encoding="utf-8")
+    merged = {**raw_disk, **current}
+    CONFIG_FILE.write_text(json.dumps(merged, indent=2, ensure_ascii=False), encoding="utf-8")
     return ProviderCredentials(**current)
+
+
+def _clean_glossary_map(raw_map: Any) -> dict[str, str]:
+    if not isinstance(raw_map, dict):
+        return {}
+    out: dict[str, str] = {}
+    for k, v in raw_map.items():
+        term = str(k or "").strip()[:64]
+        spoken = str(v or "").strip()[:120]
+        if term and spoken:
+            out[term] = spoken
+    return out
+
+
+def load_glossary() -> dict[str, Any]:
+    """Load pronunciation glossary config from data/config.json merged with built-in defaults."""
+    raw = _read_raw_config_dict()
+    use_defaults = bool(raw.get("glossary_use_defaults", True))
+    custom = _clean_glossary_map(raw.get("glossary_custom"))
+    return {
+        "use_defaults": use_defaults,
+        "defaults": dict(DEFAULT_PRONUNCIATION_GLOSSARY),
+        "custom": custom,
+    }
+
+
+def save_glossary(
+    custom_map: dict[str, str],
+    use_defaults: Optional[bool] = None,
+) -> dict[str, Any]:
+    """Save custom pronunciation glossary & defaults toggle into data/config.json preserving all credentials."""
+    raw = _read_raw_config_dict()
+    clean_custom = _clean_glossary_map(custom_map)
+    eff_use_defaults = (
+        bool(use_defaults)
+        if use_defaults is not None
+        else bool(raw.get("glossary_use_defaults", True))
+    )
+    raw["glossary_use_defaults"] = eff_use_defaults
+    raw["glossary_custom"] = clean_custom
+    CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    CONFIG_FILE.write_text(json.dumps(raw, indent=2, ensure_ascii=False), encoding="utf-8")
+    return {
+        "use_defaults": eff_use_defaults,
+        "defaults": dict(DEFAULT_PRONUNCIATION_GLOSSARY),
+        "custom": clean_custom,
+    }
+
+
+def get_effective_glossary() -> dict[str, str]:
+    """Return active term -> spoken mapping combining defaults (if enabled) + custom overrides."""
+    gl = load_glossary()
+    merged: dict[str, str] = {}
+    if gl["use_defaults"]:
+        merged.update(gl["defaults"])
+    merged.update(gl["custom"])
+    return merged
 
 
 def mask_secret(secret: str) -> str:

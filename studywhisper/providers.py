@@ -7,6 +7,7 @@ import html
 import tempfile
 import time
 from pathlib import Path
+from typing import Any
 
 import edge_tts
 import httpx
@@ -29,10 +30,12 @@ AWS_GENERATIVE_VOICES = {"Ruth", "Danielle", "Matthew", "Stephen"}
 class EdgeFailoverCircuit:
     """Circuit breaker with 5-minute cooldown for Edge TTS cloud auto-failover."""
 
-    def __init__(self, cooldown_sec: float = 300.0) -> None:
+    def __init__(self, cooldown_sec: float = 300.0, threshold: int = 1) -> None:
         self.cooldown_sec = cooldown_sec
+        self.threshold = max(1, int(threshold))
         self._tripped_until: float = 0.0
         self._last_error: str = ""
+        self._recent_failures: int = 0
 
     @property
     def is_open(self) -> bool:
@@ -43,15 +46,39 @@ class EdgeFailoverCircuit:
         return self._last_error
 
     def trip(self, reason: str = "") -> None:
+        self._recent_failures += 1
         self._tripped_until = time.monotonic() + self.cooldown_sec
         self._last_error = reason
 
     def reset(self) -> None:
         self._tripped_until = 0.0
         self._last_error = ""
+        self._recent_failures = 0
+
+    def status(self) -> dict[str, Any]:
+        remaining = max(0.0, self._tripped_until - time.monotonic())
+        open_now = remaining > 0.0
+        return {
+            "is_open": open_now,
+            "cooldown_remaining_sec": round(remaining, 1),
+            "recent_failures": self._recent_failures if open_now else 0,
+            "threshold": self.threshold,
+            "cooldown_sec": float(self.cooldown_sec),
+        }
 
 
-edge_failover_circuit = EdgeFailoverCircuit(cooldown_sec=300.0)
+edge_failover_circuit = EdgeFailoverCircuit(cooldown_sec=300.0, threshold=1)
+
+
+def get_failover_circuit_status() -> dict[str, Any]:
+    """Return current Edge TTS failover circuit-breaker status."""
+    return edge_failover_circuit.status()
+
+
+def reset_failover_circuit() -> dict[str, Any]:
+    """Reset the Edge TTS failover circuit breaker immediately and return its status."""
+    edge_failover_circuit.reset()
+    return edge_failover_circuit.status()
 
 
 def get_failover_candidates(lang: Language, creds: ProviderCredentials) -> list[ProviderName]:
@@ -146,6 +173,37 @@ async def _synth_edge(
     return out_path
 
 
+GEMINI_TTS_API_VERSION = "v1beta"
+DEFAULT_GEMINI_TTS_MODEL = "gemini-2.5-flash-preview-tts"
+
+
+def build_gemini_tts_request_options(
+    voice: str,
+    model: str = DEFAULT_GEMINI_TTS_MODEL,
+) -> tuple[str, Any, Any]:
+    """Build valid google-genai v1beta HttpOptions and GenerateContentConfig for Gemini TTS.
+
+    google-genai >= 3.x defaults to API version `v1`, where `speechConfig` is rejected with
+    `400 INVALID_ARGUMENT: Unknown name "speechConfig"`. Pinning `v1beta` keeps native audio
+    modality + prebuilt voice synthesis working reliably.
+    """
+    from google.genai import types
+
+    eff_model = (model or "").strip() or DEFAULT_GEMINI_TTS_MODEL
+    http_options = types.HttpOptions(api_version=GEMINI_TTS_API_VERSION)
+    config = types.GenerateContentConfig(
+        response_modalities=["AUDIO"],
+        speech_config=types.SpeechConfig(
+            voice_config=types.VoiceConfig(
+                prebuilt_voice_config=types.PrebuiltVoiceConfig(
+                    voice_name=(voice or "").strip() or "Aoede"
+                )
+            )
+        ),
+    )
+    return eff_model, http_options, config
+
+
 async def _synth_gemini(
     text: str,
     lang: Language,
@@ -160,7 +218,6 @@ async def _synth_gemini(
         raise ValueError("Gemini API key is not configured. Add it in Settings or switch to Free Edge TTS.")
 
     from google import genai
-    from google.genai import types
 
     pace_desc = "brisk yet soft" if is_cue else ("slow and unhurried" if rate_scale < 0.94 else "steady and calm")
     lang_label = "Nepali" if lang == "ne" else "English"
@@ -170,19 +227,17 @@ async def _synth_gemini(
         f"Read ONLY the exact text below verbatim:\n{text}"
     )
 
+    eff_model, http_options, gen_config = build_gemini_tts_request_options(
+        voice=voice or "Aoede",
+        model=creds.gemini_model or DEFAULT_GEMINI_TTS_MODEL,
+    )
+
     def _call() -> bytes:
-        client = genai.Client(api_key=creds.gemini_api_key)
+        client = genai.Client(api_key=creds.gemini_api_key, http_options=http_options)
         response = client.models.generate_content(
-            model=creds.gemini_model or "gemini-2.5-flash-preview-tts",
+            model=eff_model,
             contents=prompt,
-            config=types.GenerateContentConfig(
-                response_modalities=["AUDIO"],
-                speech_config=types.SpeechConfig(
-                    voice_config=types.VoiceConfig(
-                        prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=voice or "Aoede")
-                    )
-                ),
-            ),
+            config=gen_config,
         )
         for cand in response.candidates or []:
             if not cand.content:

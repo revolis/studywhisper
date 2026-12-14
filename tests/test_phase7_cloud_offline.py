@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from studywhisper import synthesizer
+from studywhisper import storage, synthesizer
 from studywhisper.audio import pcm_bytes_to_wav
 from studywhisper.auth import SESSION_COOKIE_NAME, login_rate_limiter
 from studywhisper.config import ROOT_DIR, ProviderCredentials
@@ -160,13 +160,19 @@ def test_audio_key_deduplication_in_timeline():
     assert len(q_chimes) == 15
     assert len({e.audio_key for e in q_chimes}) == 1
 
-    # chunk vs chunk_repeat for the same text must have DIFFERENT audio_key (different rate/volume/kind)
+    # Phase 13: chunk and chunk_repeat share the exact same audio_key so repeats reuse the base MP3
+    # (playback & offline MP3 export apply volume_db=-1.8 attenuation without extra TTS synthesis),
+    # while understand events remain distinct.
     en_tl = build_timeline_from_text(ENGLISH_SAMPLE_QA, DictationSettings(soft_auto_repeat=True))
     first_chunk = next(e for e in en_tl.events if e.kind == "chunk" and e.word_count >= 3)
     matching_repeat = next(
         e for e in en_tl.events if e.kind == "chunk_repeat" and e.text == first_chunk.text
     )
-    assert first_chunk.audio_key != matching_repeat.audio_key
+    assert first_chunk.audio_key == matching_repeat.audio_key
+    assert matching_repeat.volume_db == -1.8
+    assert matching_repeat.rate_scale == first_chunk.rate_scale
+    first_understand = next(e for e in en_tl.events if e.kind == "understand")
+    assert first_understand.audio_key != first_chunk.audio_key
 
     # Deduplication materially shrinks unique clip count
     unique_keys = {e.audio_key for e in playable}
@@ -275,6 +281,8 @@ def test_smart_cloud_tts_auto_failover_circuit_breaker(
         pcm_bytes_to_wav(b"\x10\x04" * 8400, out_wav, sample_rate=24000)
         return out_wav
 
+    monkeypatch.setattr(storage, "DB_FILE", tmp_path / "failover.db")
+    storage.init_db()
     monkeypatch.setattr(synthesizer, "CLIPS_DIR", tmp_path)
     monkeypatch.setattr(synthesizer, "load_credentials", lambda: fake_creds)
     monkeypatch.setattr(synthesizer, "synthesize_raw_clip", fake_synth_raw)
@@ -394,15 +402,25 @@ async def test_sse_anti_buffering_headers_and_gzip_compression():
 def test_deploy_pack_files_exist_and_valid():
     """All Docker, Caddy, Lightsail, GitHub Actions, and documentation deploy files exist and are valid."""
     required = {
-        "Dockerfile": ["python:3.13-slim", "ffmpeg", "HEALTHCHECK", "EXPOSE 8765", "USER studywhisper"],
-        ".dockerignore": [".venv", "data", ".pytest_cache", "__pycache__"],
+        "Dockerfile": [
+            "node:22-slim AS frontend-builder",
+            '--max-old-space-size=512',
+            "COPY --from=frontend-builder /web /app/web",
+            "python:3.13-slim",
+            "ffmpeg",
+            "HEALTHCHECK",
+            "EXPOSE 8765",
+            "USER studywhisper",
+        ],
+        ".dockerignore": [".venv", "data", ".pytest_cache", "__pycache__", "frontend/node_modules", "frontend/.vite"],
+        ".gitignore": ["frontend/node_modules/", "frontend/.vite/"],
         "docker-compose.yml": ["caddy:2-alpine", "./data:/app/data", "Caddyfile", "restart: unless-stopped"],
         "Caddyfile": ["{$DOMAIN:localhost}", "/api/remote/stream", "flush_interval -1", "encode zstd gzip"],
         ".env.example": ["DOMAIN=", "STUDYWHISPER_PIN=", "STUDYWHISPER_SHORTCUT_TOKEN=", "AWS_ACCESS_KEY_ID="],
         "deploy/setup_lightsail.sh": ["#!/usr/bin/env bash", "/swapfile", "docker-compose-plugin", "ufw allow 443"],
         "deploy/update.sh": ["#!/usr/bin/env bash", "git pull", "docker compose build", "docker compose up -d"],
         ".github/workflows/deploy.yml": ["LIGHTSAIL_HOST", "LIGHTSAIL_SSH_KEY", "deploy/update.sh"],
-        "DEPLOY_AWS_LIGHTSAIL.md": ["Lightsail", "Cloudflare", "Full (strict)", "Pack for School"],
+        "DEPLOY_AWS_LIGHTSAIL.md": ["Lightsail", "Cloudflare", "Full (strict)", "Pack for School", "--max-old-space-size=512"],
     }
     for rel_path, tokens in required.items():
         fpath = ROOT_DIR / rel_path

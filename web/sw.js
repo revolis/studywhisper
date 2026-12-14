@@ -1,13 +1,11 @@
-/* StudyWhisper Service Worker — Zero-Signal App Shell Cache + Preserved Offline School Audio */
+/* StudyWhisper Service Worker — Network-First Shell + Hashed Chunk Cache + Preserved Offline School Audio */
 
-const CACHE_NAME = "studywhisper-shell-v8";
+const CACHE_NAME = "studywhisper-shell-v23";
 const OFFLINE_AUDIO_CACHE = "studywhisper-offline-audio-v1";
 const PRESERVED_CACHES = new Set([CACHE_NAME, OFFLINE_AUDIO_CACHE]);
 
 const APP_SHELL_URLS = [
   "/",
-  "/static/style.css",
-  "/static/app.js",
   "/static/icon.svg",
   "/static/manifest.json",
   "/apple-touch-icon.png",
@@ -30,7 +28,12 @@ self.addEventListener("install", (event) => {
       )
     )
   );
-  self.skipWaiting();
+});
+
+self.addEventListener("message", (event) => {
+  if (event.data && event.data.type === "SKIP_WAITING") {
+    self.skipWaiting();
+  }
 });
 
 self.addEventListener("activate", (event) => {
@@ -55,16 +58,16 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  // Never intercept SSE stream or API/export endpoints — let app.js handle live & offline fallback directly
+  // Never intercept SSE stream or API/export endpoints — app handles live & offline fallback directly
   if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/exports/")) {
     return;
   }
 
-  // Network-first for HTML navigations, falling back to cached "/" when completely offline (even for deep links)
+  // Network-first for HTML navigations so new deploys immediately pick up fresh hashed chunks
   const acceptsHtml = (req.headers.get("accept") || "").includes("text/html");
   if (req.mode === "navigate" || url.pathname === "/" || acceptsHtml) {
     event.respondWith(
-      fetch(req)
+      fetch(req, { cache: "no-cache" })
         .then((res) => {
           if (res && res.ok) {
             const copy = res.clone();
@@ -81,7 +84,28 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Cache-first (with silent background refresh when online) for static app shell assets & icons
+  // Cache-first with runtime cache-put for immutable content-hashed Vite chunks
+  const isHashedAsset =
+    url.pathname.startsWith("/static/assets/") || url.pathname.startsWith("/assets/");
+
+  if (isHashedAsset) {
+    event.respondWith(
+      caches.open(CACHE_NAME).then((cache) =>
+        cache.match(req).then((cached) => {
+          if (cached) return cached;
+          return fetch(req).then((res) => {
+            if (res && res.ok) {
+              cache.put(req, res.clone()).catch(() => {});
+            }
+            return res;
+          });
+        })
+      )
+    );
+    return;
+  }
+
+  // Cache-first with background refresh for unhashed static assets & PWA icons
   const isStatic =
     url.pathname.startsWith("/static/") ||
     url.pathname.startsWith("/icons/") ||

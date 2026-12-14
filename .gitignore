@@ -8,3 +8,5 @@ data/
 !.env.example
 *.mp3
 *.wav
+frontend/node_modules/
+frontend/.vite/

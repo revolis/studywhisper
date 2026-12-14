@@ -1,16 +1,124 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#1e293b"/>
-      <stop offset="100%" stop-color="#0b0f17"/>
+    <clipPath id="squircle">
+      <path d="M 156 0 L 356 0 C 454 0, 512 58, 512 156 L 512 356 C 512 454, 454 512, 356 512 L 156 512 C 58 512, 0 454, 0 356 L 0 156 C 0 58, 58 0, 156 0 Z"/>
+    </clipPath>
+    <linearGradient id="skyBg" x1="0.48" y1="0.0" x2="0.52" y2="1.0">
+      <stop offset="0%" stop-color="#2E3264"/>
+      <stop offset="15%" stop-color="#373362"/>
+      <stop offset="31%" stop-color="#50345A"/>
+      <stop offset="50%" stop-color="#6C3552"/>
+      <stop offset="69%" stop-color="#88374A"/>
+      <stop offset="85%" stop-color="#94353D"/>
+      <stop offset="100%" stop-color="#92363B"/>
     </linearGradient>
-    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#f5b971"/>
-      <stop offset="100%" stop-color="#5eead4"/>
+
+    <radialGradient id="orbGrad" cx="0.18" cy="0.52" r="0.90" fx="0.12" fy="0.48">
+      <stop offset="0%" stop-color="#FAF3F5"/>
+      <stop offset="28%" stop-color="#F1E7EC"/>
+      <stop offset="56%" stop-color="#DFCFDF"/>
+      <stop offset="80%" stop-color="#C3ACC1"/>
+      <stop offset="100%" stop-color="#AC92A6"/>
+    </radialGradient>
+
+    <linearGradient id="orbShade" x1="0.18" y1="0.32" x2="0.86" y2="0.86">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.08"/>
+      <stop offset="44%" stop-color="#E4D4E2" stop-opacity="0"/>
+      <stop offset="76%" stop-color="#8B4D6B" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#6A2F47" stop-opacity="0.28"/>
     </linearGradient>
+
+    <linearGradient id="sheet1Grad" x1="0.06" y1="0.92" x2="0.94" y2="0.24">
+      <stop offset="0%" stop-color="#97333B"/>
+      <stop offset="32%" stop-color="#8D313B"/>
+      <stop offset="64%" stop-color="#6C3149"/>
+      <stop offset="100%" stop-color="#57314F"/>
+    </linearGradient>
+
+    <linearGradient id="sheet1Depth" x1="0.5" y1="0.18" x2="0.5" y2="0.86">
+      <stop offset="0%" stop-color="#3A1A36" stop-opacity="0.24"/>
+      <stop offset="42%" stop-color="#6B2E48" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#4A1624" stop-opacity="0.22"/>
+    </linearGradient>
+
+    <linearGradient id="ridge1Stroke" x1="0.0" y1="0.82" x2="1.0" y2="0.16">
+      <stop offset="0%" stop-color="#DA7380" stop-opacity="0.94"/>
+      <stop offset="30%" stop-color="#C55D6E" stop-opacity="0.82"/>
+      <stop offset="64%" stop-color="#955879" stop-opacity="0.70"/>
+      <stop offset="100%" stop-color="#855E8C" stop-opacity="0.82"/>
+    </linearGradient>
+
+    <linearGradient id="sheet2Grad" x1="0.12" y1="0.95" x2="0.92" y2="0.52">
+      <stop offset="0%" stop-color="#90353C"/>
+      <stop offset="48%" stop-color="#91363D"/>
+      <stop offset="78%" stop-color="#863540"/>
+      <stop offset="100%" stop-color="#733242"/>
+    </linearGradient>
+
+    <radialGradient id="sheet2Sheen" cx="0.50" cy="0.92" r="0.50">
+      <stop offset="0%" stop-color="#A13D44" stop-opacity="0.26"/>
+      <stop offset="100%" stop-color="#581C2A" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="ridge2Stroke" x1="0.0" y1="0.92" x2="1.0" y2="0.48">
+      <stop offset="0%" stop-color="#DF7B85" stop-opacity="0.94"/>
+      <stop offset="36%" stop-color="#CB6774" stop-opacity="0.84"/>
+      <stop offset="72%" stop-color="#B55F73" stop-opacity="0.74"/>
+      <stop offset="100%" stop-color="#AE6377" stop-opacity="0.84"/>
+    </linearGradient>
+
+    <linearGradient id="rimStroke" x1="0.5" y1="0.0" x2="0.5" y2="1.0">
+      <stop offset="0%" stop-color="#B6AEE0" stop-opacity="0.78"/>
+      <stop offset="15%" stop-color="#6D679D" stop-opacity="0.26"/>
+      <stop offset="50%" stop-color="#8E5470" stop-opacity="0.10"/>
+      <stop offset="85%" stop-color="#C86A75" stop-opacity="0.32"/>
+      <stop offset="100%" stop-color="#F2A5B0" stop-opacity="0.88"/>
+    </linearGradient>
+
+    <filter id="ribbonShadow" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#3E1428" flood-opacity="0.38"/>
+    </filter>
+
+    <filter id="orbAmbient" x="-10%" y="-10%" width="120%" height="120%">
+      <feDropShadow dx="0" dy="3" stdDeviation="6" flood-color="#281230" flood-opacity="0.22"/>
+    </filter>
+
+    <filter id="softBlur" x="-10%" y="-10%" width="120%" height="120%">
+      <feGaussianBlur stdDeviation="2.4"/>
+    </filter>
+
+    <filter id="rimBlur" x="-10%" y="-10%" width="120%" height="120%">
+      <feGaussianBlur stdDeviation="1.4"/>
+    </filter>
   </defs>
-  <rect width="128" height="128" rx="28" fill="url(#bg)"/>
-  <circle cx="64" cy="64" r="38" fill="none" stroke="url(#accent)" stroke-width="5" opacity="0.35"/>
-  <circle cx="64" cy="64" r="24" fill="none" stroke="url(#accent)" stroke-width="5" opacity="0.65"/>
-  <path d="M52 50v28m12-36v44m12-32v20" stroke="url(#accent)" stroke-width="6" stroke-linecap="round"/>
+
+  <g clip-path="url(#squircle)">
+    <rect width="512" height="512" fill="url(#skyBg)"/>
+
+    <g filter="url(#orbAmbient)">
+      <circle cx="255.5" cy="255.0" r="163.5" fill="url(#orbGrad)"/>
+      <circle cx="255.5" cy="255.0" r="163.5" fill="url(#orbShade)"/>
+    </g>
+
+    <!-- Soft ambient silk-bounce tint on the orb behind the two ribbon windows -->
+    <path d="M 183 398 C 172 385, 174 362, 197 335 C 233 291, 287 237, 337 200 C 369 179, 396 179, 410 204 C 419 223, 421 249, 418 276 L 183 398 Z" fill="#7C4465" fill-opacity="0.12"/>
+    <path d="M 222 410 C 217 401, 229 385, 257 366 C 297 339, 345 313, 385 303 C 403 299, 412 305, 406 321 C 392 354, 358 390, 314 409 C 278 422, 228 423, 222 410 Z" fill="#7A364B" fill-opacity="0.10"/>
+
+    <g filter="url(#ribbonShadow)">
+      <path d="M -10 424 C 60 407, 130 374, 198 315 C 258 261, 318 197, 379 147 C 425 114, 470 96, 522 85 L 522 256 C 480 263, 440 271, 394 290 C 326 321, 262 364, 194 402 C 126 438, 62 459, -10 475 Z M 183 398 C 172 385, 174 362, 197 335 C 233 291, 287 237, 337 200 C 369 179, 396 179, 410 204 C 419 223, 421 249, 418 276 L 183 398 Z" fill="url(#sheet1Grad)" fill-rule="evenodd"/>
+      <path d="M -10 424 C 60 407, 130 374, 198 315 C 258 261, 318 197, 379 147 C 425 114, 470 96, 522 85 L 522 256 C 480 263, 440 271, 394 290 C 326 321, 262 364, 194 402 C 126 438, 62 459, -10 475 Z M 183 398 C 172 385, 174 362, 197 335 C 233 291, 287 237, 337 200 C 369 179, 396 179, 410 204 C 419 223, 421 249, 418 276 L 183 398 Z" fill="url(#sheet1Depth)" fill-rule="evenodd"/>
+    </g>
+    <path d="M -10 424 C 60 407, 130 374, 198 315 C 258 261, 318 197, 379 147 C 425 114, 470 96, 522 85" fill="none" stroke="#4A1A30" stroke-width="6" stroke-opacity="0.30" transform="translate(0, 5)" filter="url(#softBlur)"/>
+    <path d="M -10 424 C 60 407, 130 374, 198 315 C 258 261, 318 197, 379 147 C 425 114, 470 96, 522 85" fill="none" stroke="url(#ridge1Stroke)" stroke-width="2.4" stroke-linecap="round"/>
+
+    <g filter="url(#ribbonShadow)">
+      <path d="M -10 465 C 62 449, 126 428, 194 392 C 262 354, 326 311, 394 280 C 440 261, 480 253, 522 246 L 522 522 L -10 522 Z M 222 410 C 217 401, 229 385, 257 366 C 297 339, 345 313, 385 303 C 403 299, 412 305, 406 321 C 392 354, 358 390, 314 409 C 278 422, 228 423, 222 410 Z" fill="url(#sheet2Grad)" fill-rule="evenodd"/>
+      <path d="M -10 465 C 62 449, 126 428, 194 392 C 262 354, 326 311, 394 280 C 440 261, 480 253, 522 246 L 522 522 L -10 522 Z M 222 410 C 217 401, 229 385, 257 366 C 297 339, 345 313, 385 303 C 403 299, 412 305, 406 321 C 392 354, 358 390, 314 409 C 278 422, 228 423, 222 410 Z" fill="url(#sheet2Sheen)" fill-rule="evenodd"/>
+    </g>
+    <path d="M -10 465 C 62 449, 126 428, 194 392 C 262 354, 326 311, 394 280 C 440 261, 480 253, 522 246" fill="none" stroke="#4D1724" stroke-width="6" stroke-opacity="0.32" transform="translate(0, 5)" filter="url(#softBlur)"/>
+    <path d="M -10 465 C 62 449, 126 428, 194 392 C 262 354, 326 311, 394 280 C 440 261, 480 253, 522 246" fill="none" stroke="url(#ridge2Stroke)" stroke-width="2.4" stroke-linecap="round"/>
+    <!-- 5. Luminous Apple glass squircle bevel rim -->
+    <path d="M 156 0 L 356 0 C 454 0, 512 58, 512 156 L 512 356 C 512 454, 454 512, 356 512 L 156 512 C 58 512, 0 454, 0 356 L 0 156 C 0 58, 58 0, 156 0 Z" fill="none" stroke="url(#rimStroke)" stroke-width="6.5" filter="url(#rimBlur)"/>
+    <path d="M 156 0 L 356 0 C 454 0, 512 58, 512 156 L 512 356 C 512 454, 454 512, 356 512 L 156 512 C 58 512, 0 454, 0 356 L 0 156 C 0 58, 58 0, 156 0 Z" fill="none" stroke="url(#rimStroke)" stroke-width="2.0"/>
+  </g>
 </svg>

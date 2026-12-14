@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import ipaddress
 import os
 import secrets
 import time
 from typing import Optional
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 from fastapi import Request, Response
 
@@ -124,9 +125,15 @@ def set_session_cookie(response: Response, request: Request) -> None:
     )
 
 
-def clear_session_cookie(response: Response) -> None:
-    """Remove the session cookie cleanly."""
-    response.delete_cookie(key=SESSION_COOKIE_NAME, path="/", samesite="lax")
+def clear_session_cookie(response: Response, request: Optional[Request] = None) -> None:
+    """Remove the session cookie cleanly with matching security attributes."""
+    response.delete_cookie(
+        key=SESSION_COOKIE_NAME,
+        path="/",
+        httponly=True,
+        samesite="lax",
+        secure=is_https_request(request) if request is not None else False,
+    )
 
 
 def is_request_authenticated(request: Request) -> bool:
@@ -146,12 +153,39 @@ def is_request_authenticated(request: Request) -> bool:
 
 
 def is_public_path(path: str) -> bool:
-    """Return True for PWA shell, icons, health, and auth endpoints that bypass PIN middleware."""
-    if path in ("/", "/sw.js", "/apple-touch-icon.png", "/api/health"):
+    """Return True for PWA shell, hashed assets, icons, health, and auth endpoints that bypass PIN middleware."""
+    if path in ("/", "/sw.js", "/apple-touch-icon.png", "/apple-touch-icon-precomposed.png", "/api/health"):
         return True
-    if path.startswith("/static/") or path.startswith("/icons/") or path.startswith("/api/auth/"):
+    if (
+        path.startswith("/static/")
+        or path.startswith("/assets/")
+        or path.startswith("/icons/")
+        or path.startswith("/api/auth/")
+    ):
         return True
     return False
+
+
+def is_non_local_public_url(url: str) -> bool:
+    """Return True when `url` points to a non-local public domain or public IP address."""
+    raw = (url or "").strip()
+    if not raw:
+        return False
+    parsed = urlparse(raw if "://" in raw else f"https://{raw}")
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host or host in ("localhost", "0.0.0.0") or host.endswith(".local"):
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+        return not (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved)
+    except ValueError:
+        # Hostname / domain (non-local)
+        return True
+
+
+def is_public_unprotected(public_base_url: str) -> bool:
+    """Return True when a public non-local URL is configured without STUDYWHISPER_PIN protection."""
+    return is_non_local_public_url(public_base_url) and not is_auth_enabled()
 
 
 def append_shortcut_token(url: str, token: str) -> str:
@@ -164,25 +198,42 @@ def append_shortcut_token(url: str, token: str) -> str:
 
 
 def get_client_ip(request: Request) -> str:
-    """Extract client IP honoring Cloudflare/Caddy X-Forwarded-For."""
-    xff = (request.headers.get("x-forwarded-for") or "").strip()
-    if xff:
-        return xff.split(",")[0].strip()
+    """Extract client IP safely (immune to spoofable leftmost X-Forwarded-For headers).
+
+    Priority: CF-Connecting-IP -> X-Real-IP -> rightmost hop of X-Forwarded-For -> request.client.host.
+    """
     cf_ip = (request.headers.get("cf-connecting-ip") or "").strip()
     if cf_ip:
         return cf_ip
+    real_ip = (request.headers.get("x-real-ip") or "").strip()
+    if real_ip:
+        return real_ip
+    xff = (request.headers.get("x-forwarded-for") or "").strip()
+    if xff:
+        hops = [h.strip() for h in xff.split(",") if h.strip()]
+        if hops:
+            return hops[-1]
     if request.client and request.client.host:
         return request.client.host
     return "unknown"
 
 
 class LoginRateLimiter:
-    """Simple per-IP sliding-window brute-force limiter (max 10 failed attempts / 60s -> 429)."""
+    """Per-IP + global sliding-window PIN brute-force limiter (10/IP/60s, 30/global/5m -> 429)."""
 
-    def __init__(self, max_attempts: int = 10, window_sec: float = 60.0) -> None:
+    def __init__(
+        self,
+        max_attempts: int = 10,
+        window_sec: float = 60.0,
+        global_max_attempts: int = 30,
+        global_window_sec: float = 300.0,
+    ) -> None:
         self.max_attempts = max_attempts
         self.window_sec = window_sec
+        self.global_max_attempts = global_max_attempts
+        self.global_window_sec = global_window_sec
         self._failures: dict[str, list[float]] = {}
+        self._global_failures: list[float] = []
 
     def _prune(self, ip: str, now: float) -> list[float]:
         cutoff = now - self.window_sec
@@ -193,8 +244,15 @@ class LoginRateLimiter:
             self._failures.pop(ip, None)
         return arr
 
+    def _prune_global(self, now: float) -> list[float]:
+        cutoff = now - self.global_window_sec
+        self._global_failures = [ts for ts in self._global_failures if ts > cutoff]
+        return self._global_failures
+
     def is_rate_limited(self, ip: str) -> bool:
         now = time.monotonic()
+        if len(self._prune_global(now)) >= self.global_max_attempts:
+            return True
         return len(self._prune(ip, now)) >= self.max_attempts
 
     def record_failure(self, ip: str) -> None:
@@ -202,12 +260,20 @@ class LoginRateLimiter:
         arr = self._prune(ip, now)
         arr.append(now)
         self._failures[ip] = arr
+        g_arr = self._prune_global(now)
+        g_arr.append(now)
 
     def record_success(self, ip: str) -> None:
         self._failures.pop(ip, None)
 
     def reset(self) -> None:
         self._failures.clear()
+        self._global_failures.clear()
 
 
-login_rate_limiter = LoginRateLimiter(max_attempts=10, window_sec=60.0)
+login_rate_limiter = LoginRateLimiter(
+    max_attempts=10,
+    window_sec=60.0,
+    global_max_attempts=30,
+    global_window_sec=300.0,
+)

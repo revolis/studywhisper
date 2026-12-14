@@ -14,6 +14,10 @@ BlockType = Literal[
     "leadin_intro",
     "subpoint",
     "paragraph",
+    "blockquote",
+    "divider",
+    "table_row",
+    "code_block",
 ]
 BulletType = Literal["none", "number", "letter", "roman", "dash", "nepali_letter", "nepali_number"]
 StudyMode = Literal["understand_and_dictate", "direct_chunk", "listen_only"]
@@ -60,6 +64,8 @@ class QuestionEntry(BaseModel):
     question_id: str
     number_label: str
     canonical_number: str
+    display_label: str = ""
+    group_label: str = ""
     language: Language
     title_preview: str
     marks: Optional[str] = None
@@ -75,8 +81,11 @@ class QuestionSelection(BaseModel):
 
     mode: Literal["all", "from", "custom"] = "all"
     start_question: Optional[str] = None
+    wrap_around: bool = False
     selected_questions: list[str] = Field(default_factory=list)
     expression: str = ""
+    continue_after_custom: bool = False
+    continue_from: Optional[str] = None
     include_preamble: bool = True
 
 
@@ -93,6 +102,8 @@ class DictationSettings(BaseModel):
     chimes_enabled: bool = True
     gentle_eq_enabled: bool = True
     cue_style: CueStyle = "concise"
+    announce_emphasis: bool = False
+    dictate_question_text: bool = True
 
     # Voice & TTS provider settings (Default: Neerja EN + Hemkala NE)
     provider: ProviderName = "edge"
@@ -149,6 +160,8 @@ class DocumentBlock(BaseModel):
     title_on_own_line: bool = False
     body: Optional[str] = None
     marks: Optional[str] = None
+    heading_level: Optional[int] = None
+    emphasized_terms: list[str] = Field(default_factory=list)
     sentences: list[str] = Field(default_factory=list)
 
 

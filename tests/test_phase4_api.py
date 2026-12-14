@@ -1,5 +1,6 @@
 """Phase 4 & 5 end-to-end API tests: routes, audio streaming, QR, library CRUD, and MP3 export."""
 
+import re
 import time
 
 import pytest
@@ -20,9 +21,20 @@ def test_static_pwa_health_and_qr(client: TestClient):
     assert r.status_code == 200
     assert "StudyWhisper" in r.text
 
-    for asset in ("/static/app.js", "/static/style.css", "/static/manifest.json", "/static/icon.svg"):
+    for asset in ("/static/manifest.json", "/static/icon.svg"):
         res = client.get(asset)
         assert res.status_code == 200
+
+    # Verify code-split hashed JS & CSS assets referenced by index.html return 200 + immutable caching
+    hashed_assets = sorted(
+        set(re.findall(r'(?:src|href)="(/static/assets/[^"]+\.(?:js|css))"', r.text))
+    )
+    assert any(a.endswith(".js") for a in hashed_assets), "Expected hashed JS entry in index.html"
+    assert any(a.endswith(".css") for a in hashed_assets), "Expected hashed CSS entry in index.html"
+    for asset in hashed_assets:
+        res = client.get(asset)
+        assert res.status_code == 200, f"Hashed asset failed: {asset}"
+        assert "immutable" in res.headers.get("cache-control", ""), f"Missing immutable header on {asset}"
 
     health = client.get("/api/health").json()
     assert health["status"] == "ok"

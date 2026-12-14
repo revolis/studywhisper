@@ -10,7 +10,7 @@ import tempfile
 import uuid
 import wave
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from .config import CHIMES_DIR, ensure_data_dirs
 from .models import ChimeName
@@ -117,6 +117,8 @@ def get_chime_mp3(name: ChimeName, bitrate: str = "96k") -> Path:
     try:
         _run_ffmpeg(
             [
+                "-threads",
+                "1",
                 "-i",
                 str(wav_path),
                 "-ar",
@@ -125,6 +127,8 @@ def get_chime_mp3(name: ChimeName, bitrate: str = "96k") -> Path:
                 "1",
                 "-c:a",
                 "libmp3lame",
+                "-compression_level",
+                "0",
                 "-b:a",
                 bitrate,
                 str(tmp_mp3),
@@ -190,6 +194,8 @@ def master_audio_to_mp3(
     try:
         _run_ffmpeg(
             [
+                "-threads",
+                "1",
                 "-i",
                 str(input_path),
                 "-af",
@@ -200,6 +206,8 @@ def master_audio_to_mp3(
                 "1",
                 "-c:a",
                 "libmp3lame",
+                "-compression_level",
+                "0",
                 "-b:a",
                 bitrate,
                 str(tmp_out),
@@ -244,7 +252,7 @@ def join_clips_with_micro_gap(
         wav_parts: list[Path] = []
         for idx, cp in enumerate(clip_paths):
             w = tmp / f"part_{idx:03d}.wav"
-            _run_ffmpeg(["-i", str(cp), "-ar", str(SAMPLE_RATE), "-ac", "1", "-c:a", "pcm_s16le", str(w)])
+            _run_ffmpeg(["-threads", "1", "-i", str(cp), "-ar", str(SAMPLE_RATE), "-ac", "1", "-c:a", "pcm_s16le", str(w)])
             wav_parts.append(w)
             if idx < len(clip_paths) - 1 and gap_sec > 0.01:
                 wav_parts.append(gap_wav)
@@ -258,6 +266,8 @@ def join_clips_with_micro_gap(
         try:
             _run_ffmpeg(
                 [
+                    "-threads",
+                    "1",
                     "-f",
                     "concat",
                     "-safe",
@@ -270,6 +280,8 @@ def join_clips_with_micro_gap(
                     "1",
                     "-c:a",
                     "libmp3lame",
+                    "-compression_level",
+                    "0",
                     "-b:a",
                     bitrate,
                     str(tmp_out),
@@ -293,35 +305,108 @@ def _write_silence_wav(duration_sec: float, out_wav: Path) -> None:
         wf.writeframes(b"\x00\x00" * n_samples)
 
 
+def _wav_duration_ms(wav_path: Path) -> int:
+    """Return exact duration of a PCM WAV file in milliseconds."""
+    with wave.open(str(wav_path), "rb") as wf:
+        frames = wf.getnframes()
+        rate = wf.getframerate() or SAMPLE_RATE
+        return int(round((frames / float(rate)) * 1000.0))
+
+
+def _escape_ffmetadata(value: str) -> str:
+    """Escape special characters per FFmpeg FFMETADATA1 syntax."""
+    s = str(value or "").replace("\\", "\\\\")
+    s = s.replace("=", "\\=").replace(";", "\\;").replace("#", "\\#")
+    s = s.replace("\r", " ").replace("\n", " ")
+    return s.strip()
+
+
+def _write_ffmetadata_file(
+    out_path: Path,
+    title: str,
+    chapters: list[tuple[int, int, str]],
+) -> None:
+    """Write FFmpeg FFMETADATA1 file with album tags and exact millisecond chapter entries."""
+    lines = [
+        ";FFMETADATA1",
+        f"title={_escape_ffmetadata(title)}",
+        "artist=StudyWhisper",
+        "album=Study Dictation Notes",
+        "",
+    ]
+    for start_ms, end_ms, ch_title in chapters:
+        safe_start = max(0, int(start_ms))
+        safe_end = max(safe_start + 1, int(end_ms))
+        lines.extend(
+            [
+                "[CHAPTER]",
+                "TIMEBASE=1/1000",
+                f"START={safe_start}",
+                f"END={safe_end}",
+                f"title={_escape_ffmetadata(ch_title)}",
+                "",
+            ]
+        )
+    out_path.write_text("\n".join(lines), encoding="utf-8")
+
+
 def stitch_sequence_to_mp3(
-    items: list[tuple[str, Path | float]],
+    items: list[tuple[str, Any]],
     output_mp3: Path,
     title: str = "StudyWhisper Dictation",
     bitrate: str = "96k",
+    chapters: Optional[list[tuple[int, int, str]]] = None,
 ) -> Path:
-    """Stitch an ordered sequence of ('clip', Path) and ('silence', seconds) into a single MP3.
+    """Stitch ('clip', Path), ('clip_vol', (Path, volume_db)), ('silence', sec), and ('chapter', title) into one MP3.
 
-    Uses lossless intermediate PCM concatenation so pauses are millisecond-accurate and
-    there are zero MP3 frame-boundary clicks.
+    Uses lossless intermediate PCM concatenation so pauses are millisecond-accurate,
+    embeds native ID3v2 chapter markers when chapter markers are supplied, and avoids
+    MP3 frame-boundary clicks.
     """
     output_mp3.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp = Path(tmpdir)
-        decoded_cache: dict[str, Path] = {}
+        decoded_cache: dict[tuple[str, float], Path] = {}
+        duration_cache: dict[tuple[str, float], int] = {}
         silence_cache: dict[int, Path] = {}
         list_entries: list[str] = []
 
+        elapsed_ms = 0
+        derived_chapters: list[tuple[int, int, str]] = []
+        open_chapter_start: Optional[int] = None
+        open_chapter_title: Optional[str] = None
+
         for kind, val in items:
-            if kind == "clip":
-                src = Path(val)
-                key = str(src.resolve())
-                if key not in decoded_cache:
+            if kind == "chapter":
+                ch_title = str(val or "").strip()
+                if not ch_title:
+                    continue
+                if open_chapter_title is not None and open_chapter_start is not None and elapsed_ms > open_chapter_start:
+                    derived_chapters.append((open_chapter_start, elapsed_ms, open_chapter_title))
+                open_chapter_start = elapsed_ms
+                open_chapter_title = ch_title
+            elif kind in ("clip", "clip_vol"):
+                if kind == "clip_vol":
+                    src_raw, vol_raw = val
+                    src = Path(src_raw)
+                    vol_db = round(float(vol_raw), 1)
+                else:
+                    src = Path(val)
+                    vol_db = 0.0
+                cache_key = (str(src.resolve()), vol_db)
+                if cache_key not in decoded_cache:
                     wav_out = tmp / f"clip_{len(decoded_cache):04d}.wav"
-                    _run_ffmpeg(
-                        ["-i", str(src), "-ar", str(SAMPLE_RATE), "-ac", "1", "-c:a", "pcm_s16le", str(wav_out)]
+                    decode_args = ["-threads", "1", "-i", str(src)]
+                    if abs(vol_db) >= 0.1:
+                        decode_args.extend(["-af", f"volume={vol_db:.1f}dB"])
+                    decode_args.extend(
+                        ["-ar", str(SAMPLE_RATE), "-ac", "1", "-c:a", "pcm_s16le", str(wav_out)]
                     )
-                    decoded_cache[key] = wav_out
-                list_entries.append(f"file '{decoded_cache[key].as_posix()}'")
+                    _run_ffmpeg(decode_args)
+                    decoded_cache[cache_key] = wav_out
+                    duration_cache[cache_key] = _wav_duration_ms(wav_out)
+                list_entries.append(f"file '{decoded_cache[cache_key].as_posix()}'")
+                elapsed_ms += duration_cache[cache_key]
             elif kind == "silence":
                 sec = float(val)
                 if sec <= 0.02:
@@ -332,6 +417,10 @@ def stitch_sequence_to_mp3(
                     _write_silence_wav(ms_key / 1000.0, s_wav)
                     silence_cache[ms_key] = s_wav
                 list_entries.append(f"file '{silence_cache[ms_key].as_posix()}'")
+                elapsed_ms += ms_key
+
+        if open_chapter_title is not None and open_chapter_start is not None and elapsed_ms > open_chapter_start:
+            derived_chapters.append((open_chapter_start, elapsed_ms, open_chapter_title))
 
         if not list_entries:
             raise ValueError("Cannot export empty dictation sequence.")
@@ -339,10 +428,47 @@ def stitch_sequence_to_mp3(
         concat_file = tmp / "sequence.txt"
         concat_file.write_text("\n".join(list_entries), encoding="utf-8")
 
+        resolved_chapters = chapters if chapters is not None else derived_chapters
+        valid_chapters = [
+            (s, e, t) for (s, e, t) in resolved_chapters if e > s and str(t or "").strip()
+        ]
+
         tmp_out = output_mp3.with_name(f"{output_mp3.stem}.{uuid.uuid4().hex[:8]}.tmp.mp3")
         try:
-            _run_ffmpeg(
-                [
+            if valid_chapters:
+                meta_file = tmp / "chapters.txt"
+                _write_ffmetadata_file(meta_file, title=title, chapters=valid_chapters)
+                ffmpeg_args = [
+                    "-threads",
+                    "1",
+                    "-f",
+                    "concat",
+                    "-safe",
+                    "0",
+                    "-i",
+                    str(concat_file),
+                    "-i",
+                    str(meta_file),
+                    "-map_metadata",
+                    "1",
+                    "-id3v2_version",
+                    "3",
+                    "-ar",
+                    str(SAMPLE_RATE),
+                    "-ac",
+                    "1",
+                    "-c:a",
+                    "libmp3lame",
+                    "-compression_level",
+                    "0",
+                    "-b:a",
+                    bitrate,
+                    str(tmp_out),
+                ]
+            else:
+                ffmpeg_args = [
+                    "-threads",
+                    "1",
                     "-f",
                     "concat",
                     "-safe",
@@ -355,6 +481,8 @@ def stitch_sequence_to_mp3(
                     "1",
                     "-c:a",
                     "libmp3lame",
+                    "-compression_level",
+                    "0",
                     "-b:a",
                     bitrate,
                     "-metadata",
@@ -365,7 +493,7 @@ def stitch_sequence_to_mp3(
                     "album=Study Dictation Notes",
                     str(tmp_out),
                 ]
-            )
+            _run_ffmpeg(ffmpeg_args)
             tmp_out.replace(output_mp3)
         finally:
             try:

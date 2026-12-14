@@ -46,6 +46,13 @@ _TRAILING_DASH_RE = re.compile(
 )
 _PURE_INT_RE = re.compile(r"^\d+$")
 
+# Exam section / group headers: "GROUP A", "Section B", "Part 1", "समूह क", "खण्ड ख"
+_GROUP_HEADING_RE = re.compile(
+    r"^(?:(?P<en_kind>GROUP|SECTION|PART)\s+(?P<en_id>[A-Z0-9]+)\b|(?P<ne_kind>समूह|खण्ड|भाग)\s+(?P<ne_id>[क-ह०-९A-Z0-9]+))",
+    re.IGNORECASE,
+)
+_OCCURRENCE_TOKEN_RE = re.compile(r"^(?:q\.?)?([0-9]+(?:\([^)]+\)|[a-z]+)?)\s*#\s*(\d+)$", re.IGNORECASE)
+
 
 class SelectionResult(BaseModel):
     """Resolved question queue and active DocumentBlocks for timeline generation."""
@@ -67,11 +74,46 @@ def format_question_label(language: Language, number_label: str) -> str:
 
 
 def _canonicalize_number(raw: str) -> str:
-    """Normalize a question number label to lowercase ASCII (e.g. '१३' -> '13', '03' -> '3')."""
-    ascii_num = to_ascii_digits((raw or "").strip()).lower()
+    """Normalize a question number label to lowercase ASCII (e.g. '१३' -> '13', '03' -> '3', '३(क)' -> '3(क)')."""
+    ascii_num = re.sub(r"\s+", "", to_ascii_digits((raw or "").strip())).lower()
     if _PURE_INT_RE.match(ascii_num):
         return str(int(ascii_num))
+    # Strip leading zeros before sub-question suffix like '03(a)' -> '3(a)'
+    m_sub = re.match(r"^0*(\d+)(\([^)]+\)|[a-z]+)$", ascii_num)
+    if m_sub:
+        return f"{int(m_sub.group(1))}{m_sub.group(2)}"
     return ascii_num
+
+
+def _compact_subq(val: str) -> str:
+    """Normalize '3(a)' and '3a' to the same compact key '3a' for forgiving matching."""
+    return re.sub(r"[()\s]+", "", _canonicalize_number(val)).lower()
+
+
+def _norm_display_key(val: str) -> str:
+    """Normalize display labels like 'GA·Q1', 'ga-q1', 'GA Q1' to a uniform lookup key."""
+    ascii_v = to_ascii_digits((val or "").strip()).lower()
+    return re.sub(r"[\s·•.\-_]+", "", ascii_v)
+
+
+def _extract_group_info(text: str) -> Optional[tuple[str, str]]:
+    """Return (group_label, compact_code) for exam section headings like 'GROUP A - Brief...' or 'समूह क'."""
+    clean = (text or "").strip()
+    if not clean or len(clean.split()) > 14:
+        return None
+    m = _GROUP_HEADING_RE.match(clean)
+    if not m:
+        return None
+    if m.group("en_kind") and m.group("en_id"):
+        kind_raw = m.group("en_kind").strip().capitalize()
+        gid = m.group("en_id").strip().upper()
+        prefix_letter = kind_raw[0].upper()  # G / S / P
+        return f"{kind_raw} {gid}", f"{prefix_letter}{gid}"
+    if m.group("ne_kind") and m.group("ne_id"):
+        kind_ne = m.group("ne_kind").strip()
+        gid_ne = m.group("ne_id").strip()
+        return f"{kind_ne} {gid_ne}", f"{kind_ne} {gid_ne}"
+    return None
 
 
 def _make_title_preview(text: str, max_len: int = 90) -> str:
@@ -93,31 +135,80 @@ def get_preamble_blocks(doc: ParsedDocument) -> list[DocumentBlock]:
 
 
 def group_blocks_into_questions(doc: ParsedDocument) -> list[QuestionEntry]:
-    """Group each `question` block with all following blocks until the next `question` block."""
+    """Group each `question` block with all following blocks until the next `question` block.
+
+    Tracks active exam groups (`GROUP A`, `Group B`, `समूह क`) and disambiguates duplicate
+    question numbers (e.g. `GA·Q1` vs `GB·Q1`, or `Q1 (#1)` vs `Q1 (#2)`) via `display_label`
+    while keeping `display_label=""` when all question numbers are unique.
+    """
     entries: list[QuestionEntry] = []
+    entry_group_codes: list[str] = []
     current: Optional[QuestionEntry] = None
+    active_group_label = ""
+    active_group_code = ""
 
     for blk in doc.blocks:
         if blk.type == "question":
             order_idx = len(entries)
-            raw_num = (blk.number_label or "").strip()
+            raw_num = re.sub(r"\s+", "", (blk.number_label or "").strip())
             if not raw_num:
                 raw_num = to_nepali_digits(str(order_idx + 1)) if blk.language == "ne" else str(order_idx + 1)
             canonical = _canonicalize_number(raw_num)
-            preview_src = blk.clean_text or blk.body or blk.raw_text
+            preview_src = blk.clean_text or blk.body or ""
             current = QuestionEntry(
                 order_index=order_idx,
                 question_id=f"q_{order_idx + 1:03d}",
                 number_label=raw_num,
                 canonical_number=canonical,
+                display_label="",
+                group_label=active_group_label,
                 language=blk.language,
                 title_preview=_make_title_preview(preview_src, max_len=90),
                 marks=blk.marks,
                 block_ids=[blk.id],
             )
             entries.append(current)
-        elif current is not None:
-            current.block_ids.append(blk.id)
+            entry_group_codes.append(active_group_code)
+        else:
+            # Track group headings (even if placed between questions) for subsequent questions
+            grp = _extract_group_info(blk.title or blk.clean_text or "")
+            if grp is not None:
+                active_group_label, active_group_code = grp
+            if current is not None:
+                current.block_ids.append(blk.id)
+                if not current.title_preview:
+                    fallback_src = blk.title or blk.body or blk.clean_text or ""
+                    if fallback_src.strip():
+                        current.title_preview = _make_title_preview(fallback_src, max_len=90)
+
+    # Disambiguate colliding canonical question numbers cleanly via display_label
+    canon_counts: dict[str, int] = {}
+    for q in entries:
+        key = q.canonical_number.lower()
+        canon_counts[key] = canon_counts.get(key, 0) + 1
+
+    # Check whether group codes uniquely distinguish collisions for each duplicated number
+    occ_seen: dict[str, int] = {}
+    combo_counts: dict[tuple[str, str], int] = {}
+    for q, gcode in zip(entries, entry_group_codes):
+        key = q.canonical_number.lower()
+        if canon_counts.get(key, 0) > 1:
+            combo_counts[(key, gcode)] = combo_counts.get((key, gcode), 0) + 1
+
+    for q, gcode in zip(entries, entry_group_codes):
+        key = q.canonical_number.lower()
+        if canon_counts.get(key, 0) > 1:
+            occ_seen[key] = occ_seen.get(key, 0) + 1
+            base_lbl = format_question_label(q.language, q.number_label)
+            if gcode and combo_counts.get((key, gcode), 0) == 1:
+                q.display_label = f"{gcode}·{base_lbl}"
+            else:
+                q.display_label = f"{base_lbl} (#{occ_seen[key]})"
+
+    # Final fallback if an empty question had no following blocks at all
+    for q in entries:
+        if not q.title_preview:
+            q.title_preview = q.display_label or format_question_label(q.language, q.number_label)
 
     return entries
 
@@ -148,26 +239,55 @@ def _clean_single_selector(raw: str) -> str:
 
 
 def _find_question_index(token: str, available: list[QuestionEntry]) -> Optional[int]:
-    """Find the index of a matching QuestionEntry by question_id, canonical_number, or number_label."""
-    norm = _clean_single_selector(token)
-    if not norm:
+    """Find the index of a matching QuestionEntry by question_id, display_label, occurrence, canonical_number, or sub-Q."""
+    raw_trimmed = (token or "").strip()
+    if not raw_trimmed:
         return None
+
+    norm = _clean_single_selector(raw_trimmed)
+    norm_disp = _norm_display_key(raw_trimmed)
 
     # 1. Exact question_id match (e.g. "q_013")
     for idx, q in enumerate(available):
         if q.question_id.lower() == norm:
             return idx
 
-    # 2. Strip optional leading 'q' prefix (e.g. "q13" -> "13", "q13a" -> "13a")
+    # 2. Disambiguated display_label match (e.g. "GA·Q1", "ga-q1", "Q1 (#2)")
+    if norm_disp:
+        for idx, q in enumerate(available):
+            if q.display_label and _norm_display_key(q.display_label) == norm_disp:
+                return idx
+
+    # 3. Explicit occurrence selector (e.g. "1#2" or "Q1#2" -> 2nd question numbered 1)
+    m_occ = _OCCURRENCE_TOKEN_RE.match(to_ascii_digits(raw_trimmed))
+    if m_occ:
+        target_c = _canonicalize_number(m_occ.group(1))
+        target_occ = max(1, int(m_occ.group(2)))
+        seen_occ = 0
+        for idx, q in enumerate(available):
+            if q.canonical_number.lower() == target_c or _compact_subq(q.canonical_number) == _compact_subq(target_c):
+                seen_occ += 1
+                if seen_occ == target_occ:
+                    return idx
+        return None
+
+    # 4. Strip optional leading 'q' prefix (e.g. "q13" -> "13", "q3(a)" -> "3(a)")
     num_candidate = norm[1:] if norm.startswith("q") and not norm.startswith("q_") and len(norm) > 1 else norm
     canonical_candidate = _canonicalize_number(num_candidate)
 
-    # 3. Match canonical_number or ASCII-normalized number_label
+    # 5. Match exact canonical_number or ASCII-normalized number_label
     for idx, q in enumerate(available):
         if q.canonical_number.lower() == canonical_candidate:
             return idx
         if _canonicalize_number(q.number_label) == canonical_candidate:
             return idx
+
+    # 6. Forgiving sub-question match ("3a" <-> "3(a)", "3क" <-> "3(क)")
+    compact_cand = _compact_subq(num_candidate)
+    if compact_cand:
+        for idx, q in enumerate(available):
+            if _compact_subq(q.canonical_number) == compact_cand:
+                return idx
 
     return None
 
@@ -196,7 +316,19 @@ def parse_question_expression_detailed(
     if normalized.lower() in ("all", "*"):
         return list(available), []
 
-    raw_tokens = [t.strip() for t in re.split(r"[,\s]+", normalized) if t.strip()]
+    # Collapse "Q1 (#2)" -> "Q1#2" so display labels with spaces stay atomic even in space-separated lists
+    normalized = re.sub(r"\s+\(#(\d+)\)", r"#\1", normalized)
+
+    # Split on commas first so multi-word display labels (e.g. "समूह क·प्रश्न १") match intact before whitespace split
+    raw_tokens: list[str] = []
+    for comma_part in normalized.split(","):
+        part = comma_part.strip()
+        if not part:
+            continue
+        if _find_question_index(part, available) is not None:
+            raw_tokens.append(part)
+        else:
+            raw_tokens.extend(t.strip() for t in part.split() if t.strip())
     matched: list[QuestionEntry] = []
     seen_ids: set[str] = set()
     invalid_tokens: list[str] = []
@@ -213,7 +345,13 @@ def parse_question_expression_detailed(
                 _add_entry(q)
             continue
 
-        # Open-ended start: "3+", "q13+", "q_013+"
+        # Direct match before range splitting so hyphenated display labels like "GA-Q1" resolve cleanly
+        direct_idx = _find_question_index(tok, available)
+        if direct_idx is not None and not tok.endswith("+"):
+            _add_entry(available[direct_idx])
+            continue
+
+        # Open-ended start: "3+", "q13+", "q_013+", "GA·Q1+"
         if tok.endswith("+") and len(tok) > 1:
             base = tok[:-1]
             start_idx = _find_question_index(base, available)
@@ -320,7 +458,10 @@ def resolve_selection(
             norm_start = _normalize_expression_text(start_raw).rstrip("+").strip()
             start_idx = _find_question_index(norm_start, all_questions)
             if start_idx is not None:
-                selected_questions = all_questions[start_idx:]
+                if sel.wrap_around and start_idx > 0:
+                    selected_questions = all_questions[start_idx:] + all_questions[:start_idx]
+                else:
+                    selected_questions = all_questions[start_idx:]
             else:
                 invalid_tokens.append(start_raw)
                 used_fallback = True
@@ -349,6 +490,25 @@ def resolve_selection(
         if not selected_questions:
             used_fallback = True
             selected_questions = list(all_questions)
+        elif sel.continue_after_custom:
+            # After finishing the custom picked questions, continue circularly from continue_from
+            # (defaulting to the first question) without repeating any already-selected question.
+            seen_ids = {q.question_id for q in selected_questions}
+            cont_raw = (sel.continue_from or "").strip()
+            cont_idx: Optional[int] = None
+            if cont_raw:
+                norm_cont = _normalize_expression_text(cont_raw).rstrip("+").strip()
+                cont_idx = _find_question_index(norm_cont, all_questions)
+                if cont_idx is None:
+                    invalid_tokens.append(cont_raw)
+            if cont_idx is None:
+                cont_idx = 0
+            total = len(all_questions)
+            for offset in range(total):
+                cand = all_questions[(cont_idx + offset) % total]
+                if cand.question_id not in seen_ids:
+                    seen_ids.add(cand.question_id)
+                    selected_questions.append(cand)
 
     # Decide whether to include preamble blocks before Q1
     starts_at_beginning = bool(

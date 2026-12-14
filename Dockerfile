@@ -1,3 +1,18 @@
+# ── Stage 1: Low-RAM Frontend Builder (Vite + React + Tailwind v4 + shadcn/ui) ──
+FROM node:22-slim AS frontend-builder
+
+# Raised from --max-old-space-size=512 to 768 for Vite code-splitting builds
+ENV NODE_OPTIONS="--max-old-space-size=768"
+WORKDIR /frontend
+
+COPY frontend/package*.json ./
+RUN npm ci --no-audit --no-fund
+
+COPY frontend/ ./
+# vite.config.ts emits the compiled PWA bundle directly into ../web (/web)
+RUN npm run build
+
+# ── Stage 2: Python 3.13 + FFmpeg Runtime ────────────────────────────────────
 FROM python:3.13-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -15,15 +30,16 @@ WORKDIR /app
 COPY requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -r /app/requirements.txt
 
-# Copy application code & PWA assets
+# Copy application code & compiled PWA assets from Stage 1
 COPY pyproject.toml run.py /app/
 COPY studywhisper /app/studywhisper
-COPY web /app/web
+COPY --from=frontend-builder /web /app/web
 
-# Create non-root user and writable persistent data directory
-RUN useradd --create-home --shell /bin/bash studywhisper \
+# Create pinned UID/GID 1000:1000 non-root user and writable persistent data directory
+RUN groupadd -g 1000 studywhisper \
+    && useradd -u 1000 -g 1000 --create-home --shell /bin/bash studywhisper \
     && mkdir -p /app/data/cache/clips /app/data/cache/chimes /app/data/cache/icons /app/data/exports \
-    && chown -R studywhisper:studywhisper /app
+    && chown -R 1000:1000 /app
 
 USER studywhisper
 

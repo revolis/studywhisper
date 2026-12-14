@@ -13,7 +13,7 @@ from urllib.parse import quote
 from PIL import Image, ImageDraw
 
 from .auth import append_shortcut_token
-from .config import ICONS_DIR, ensure_data_dirs
+from .config import ICONS_DIR, ROOT_DIR, ensure_data_dirs
 from .models import DictationSettings, ParseOptions, QuestionSelection
 from .parser import parse_document
 from .questions import format_question_label, group_blocks_into_questions
@@ -70,79 +70,61 @@ def _make_diagonal_gradient(
 
 
 def _render_studywhisper_icon(size: int) -> Image.Image:
-    """Render a crisp dark-midnight + warm-amber/teal waveform StudyWhisper icon at `size x size`."""
+    """Fallback Pillow renderer matching the twilight-indigo-to-crimson orb StudyWhisper icon."""
     scale = 4
     s = size * scale
 
-    # Full-bleed dark-midnight diagonal gradient (#1e293b -> #0b0f17) so iOS squircle never shows black corners
-    bg = _make_diagonal_gradient(s, (30, 41, 59), (11, 15, 23)).convert("RGBA")
-    accent_rgb = _make_diagonal_gradient(s, (245, 185, 113), (94, 234, 212))
-
-    # Helper to composite an alpha mask painted with the amber->teal accent gradient
-    def _composite_accent(mask: Image.Image, opacity: float = 1.0) -> None:
-        nonlocal bg
-        if opacity < 1.0:
-            mask = mask.point(lambda a: int(round(a * opacity)))
-        layer = accent_rgb.copy()
-        layer.putalpha(mask)
-        bg = Image.alpha_composite(bg, layer)
-
-    def _u(v: float) -> float:
-        return (v / 128.0) * s
-
-    # Outer soft harmonic ring (r=38, stroke=5, opacity=0.35)
-    ring_outer_mask = Image.new("L", (s, s), 0)
-    d_outer = ImageDraw.Draw(ring_outer_mask)
-    r_out = _u(38)
-    cx = cy = _u(64)
-    d_outer.ellipse(
-        [cx - r_out, cy - r_out, cx + r_out, cy + r_out],
-        outline=255,
-        width=max(2, int(round(_u(5)))),
-    )
-    _composite_accent(ring_outer_mask, opacity=0.35)
-
-    # Inner harmonic ring (r=24, stroke=5, opacity=0.65)
-    ring_inner_mask = Image.new("L", (s, s), 0)
-    d_inner = ImageDraw.Draw(ring_inner_mask)
-    r_in = _u(24)
-    d_inner.ellipse(
-        [cx - r_in, cy - r_in, cx + r_in, cy + r_in],
-        outline=255,
-        width=max(2, int(round(_u(5)))),
-    )
-    _composite_accent(ring_inner_mask, opacity=0.65)
-
-    # Three crisp vertical rounded waveform bars matching web/icon.svg (x=52, 64, 76)
-    bars_mask = Image.new("L", (s, s), 0)
-    d_bars = ImageDraw.Draw(bars_mask)
-    bar_w = _u(6.5)
-    half_w = bar_w / 2.0
-    radius = half_w
-    bars = [
-        (52.0, 50.0, 78.0),
-        (64.0, 42.0, 86.0),
-        (76.0, 54.0, 74.0),
+    # Full-bleed vertical twilight indigo (#2E3264) -> berry crimson (#94353D) gradient
+    grid = 64
+    small = Image.new("RGB", (grid, grid))
+    px = small.load()
+    stops = [
+        (0.00, (46, 50, 100)),
+        (0.31, (80, 52, 90)),
+        (0.69, (136, 55, 74)),
+        (1.00, (146, 54, 59)),
     ]
-    for bx, y0, y1 in bars:
-        x_px = _u(bx)
-        d_bars.rounded_rectangle(
-            [x_px - half_w, _u(y0), x_px + half_w, _u(y1)],
-            radius=radius,
-            fill=255,
-        )
-    _composite_accent(bars_mask, opacity=1.0)
+    for y in range(grid):
+        t = y / float(grid - 1)
+        c = stops[-1][1]
+        for i in range(len(stops) - 1):
+            t0, c0 = stops[i]
+            t1, c1 = stops[i + 1]
+            if t0 <= t <= t1:
+                u = (t - t0) / max(1e-6, t1 - t0)
+                c = tuple(int(round(c0[k] + (c1[k] - c0[k]) * u)) for k in range(3))
+                break
+        for x in range(grid):
+            px[x, y] = c
+    bg = small.resize((s, s), Image.Resampling.BILINEAR).convert("RGBA")
+
+    # Luminous pearl moon orb centered at (255.5/512, 255/512) with r = 163.5/512
+    orb_mask = Image.new("L", (s, s), 0)
+    cx = s * (255.5 / 512.0)
+    cy = s * (255.0 / 512.0)
+    r = s * (163.5 / 512.0)
+    ImageDraw.Draw(orb_mask).ellipse([cx - r, cy - r, cx + r, cy + r], fill=255)
+    orb_grad = _make_diagonal_gradient(s, (250, 243, 245), (178, 152, 174)).convert("RGBA")
+    orb_grad.putalpha(orb_mask)
+    bg = Image.alpha_composite(bg, orb_grad)
 
     final_img = bg.convert("RGB").resize((size, size), Image.Resampling.LANCZOS)
     return final_img
 
 
 def get_pwa_icon_png(size: int) -> Path:
-    """Return cached PNG icon path for size in {180, 192, 512}, generating it on first request."""
+    """Return crisp RGB PNG icon path for size in {180, 192, 512} derived from the vector SVG logo."""
     if size not in VALID_ICON_SIZES:
         raise ValueError(f"Unsupported PWA icon size: {size}. Expected one of {sorted(VALID_ICON_SIZES)}.")
+    # Prefer bundled supersampled SVG-derived full-bleed RGB PNGs (web/icons or frontend/public/icons)
+    for candidate in (
+        ROOT_DIR / "web" / "icons" / f"icon-{size}.png",
+        ROOT_DIR / "frontend" / "public" / "icons" / f"icon-{size}.png",
+    ):
+        if candidate.exists() and candidate.stat().st_size >= 500:
+            return candidate
     ensure_data_dirs()
-    out_path = ICONS_DIR / f"icon_{size}.png"
+    out_path = ICONS_DIR / f"icon_v2_{size}.png"
     if not out_path.exists() or out_path.stat().st_size < 500:
         img = _render_studywhisper_icon(size)
         img.save(out_path, format="PNG", optimize=True)
@@ -332,7 +314,7 @@ def build_library_menu(base_url: str, shortcut_token: str = "") -> dict[str, Any
         doc = parse_document(note.get("raw_text", ""), ParseOptions(strip_citations=True))
         questions = group_blocks_into_questions(doc)
         total_q = len(questions)
-        q_labels = [format_question_label(q.language, q.number_label) for q in questions]
+        q_labels = [q.display_label or format_question_label(q.language, q.number_label) for q in questions]
         nid = note["id"]
         title = str(note.get("title") or "Untitled Note").strip()
         label = f"{title} ({total_q} Qs)" if total_q > 0 else title
@@ -379,14 +361,15 @@ def build_note_questions_menu(note: dict[str, Any], base_url: str) -> dict[str, 
 
     question_map: dict[str, str] = {}
     for q in questions:
-        q_label = format_question_label(q.language, q.number_label)
+        q_label = q.display_label or format_question_label(q.language, q.number_label)
         preview = q.title_preview
         if len(preview) > 54:
             preview = preview[:51].rstrip() + "..."
         key = f"{q_label}: {preview}" if preview else q_label
         if key in question_map:
             key = f"{key} (#{q.order_index + 1})"
-        question_map[key] = q.canonical_number
+        # Use disambiguated display_label (or question_id fallback) when duplicate numbers exist
+        question_map[key] = q.display_label or q.canonical_number
 
     return {
         "note_id": note["id"],
